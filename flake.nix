@@ -9,10 +9,14 @@
   outputs = { self, nixpkgs, flake-utils }:
     flake-utils.lib.eachDefaultSystem (system:
       let
-        pkgs = import nixpkgs { inherit system; };
+        pkgs = import nixpkgs {
+          inherit system;
+          config.allowUnfreePredicate = pkg: builtins.elem (nixpkgs.lib.getName pkg) [ "unity-cli" ];
+        };
         lib = pkgs.lib;
 
         server = pkgs.callPackage ./nix/server.nix { };
+        unity-cli = pkgs.callPackage ./nix/unity-cli.nix { };
 
         # Unity client / headless builds. Unity is proprietary and licence-bound,
         # so these are `nix run` apps that drive a locally installed editor
@@ -23,7 +27,7 @@
       {
         packages = {
           default = server;
-          inherit server;
+          inherit server unity-cli;
           server-image = pkgs.dockerTools.buildLayeredImage {
             name = "basis-server";
             tag = "nix";
@@ -40,10 +44,11 @@
         apps = {
           default = mkApp server;
           server = mkApp server;
+          unity = mkApp unity-cli;
         } // lib.mapAttrs (_: mkApp) unityBuild.packages;
 
         devShells.default = pkgs.mkShell {
-          packages = [ pkgs.dotnetCorePackages.sdk_10_0 pkgs.nuget-to-json ];
+          packages = [ pkgs.dotnetCorePackages.sdk_10_0 pkgs.nuget-to-json unity-cli ];
         };
       });
 }
