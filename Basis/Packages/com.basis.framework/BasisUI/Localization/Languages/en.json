@@ -12151,6 +12151,82 @@
       "value": "Only me"
     },
     {
+      "key": "settings.storage.avatarProvenance.title",
+      "value": "Avatar provenance"
+    },
+    {
+      "key": "settings.storage.avatarProvenanceCheck",
+      "value": "Hide revoked avatars"
+    },
+    {
+      "key": "settings.storage.avatarProvenanceCheck.tooltip",
+      "value": "Check other players' avatars against works their authors revoked, and show the loading avatar in place of a revoked avatar or a copy of one."
+    },
+    {
+      "key": "settings.storage.avatarProvenanceRegister",
+      "value": "Register the avatar I am wearing"
+    },
+    {
+      "key": "settings.storage.avatarProvenanceRegister.tooltip",
+      "value": "Signs this avatar's watermark id and fingerprints with your identity and registers them on this server. The first registration of a work wins; only register avatars you made."
+    },
+    {
+      "key": "settings.storage.avatarProvenanceRevoke",
+      "value": "Revoke {0}"
+    },
+    {
+      "key": "settings.storage.avatarProvenanceRevoke.tooltip",
+      "value": "Revokes this work on this server. Players' clients will stop showing it and copies made from it. This cannot be undone."
+    },
+    {
+      "key": "settings.storage.avatarProvenanceRevoke.confirm",
+      "value": "Press again to revoke {0} (cannot be undone)"
+    },
+    {
+      "key": "provenance.hidden.revoked",
+      "value": "This avatar was revoked by its author"
+    },
+    {
+      "key": "provenance.hidden.copy",
+      "value": "This avatar is a copy of an avatar its author revoked"
+    },
+    {
+      "key": "provenance.result.title",
+      "value": "Avatar provenance"
+    },
+    {
+      "key": "provenance.result.noAvatar",
+      "value": "You are not wearing an avatar."
+    },
+    {
+      "key": "provenance.result.noGroupId",
+      "value": "This avatar was built without a content group id and cannot be registered."
+    },
+    {
+      "key": "provenance.result.noIdentity",
+      "value": "Your identity key is not available."
+    },
+    {
+      "key": "provenance.result.unreadable",
+      "value": "Could not read this avatar's meshes."
+    },
+    {
+      "key": "provenance.result.otherWatermark",
+      "value": "This avatar carries another work's watermark, so it cannot be registered as yours."
+    },
+    {
+      "key": "provenance.result.refused",
+      "value": "The server refused: {0}."
+    },
+    {
+      "key": "provenance.result.registered",
+      "value": "Registered work {0} (log entry {1})."
+    },
+    {
+      "key": "provenance.result.revoked",
+      "value": "Revoked work {0}."
+    },
+    {
       "key": "menu.individualPlayer.shareMyAvatar",
       "value": "Can Open My Avatar"
     },

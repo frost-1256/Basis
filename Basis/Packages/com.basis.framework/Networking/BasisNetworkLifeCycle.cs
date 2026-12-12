@@ -104,6 +104,7 @@ public static partial class BasisNetworkLifeCycle
             BasisNetworkConnection.LocalPlayerIsConnected = false;
             Basis.Scripts.Avatar.BasisLocalAvatarNetworkNotice.Reset();//the next server warns for itself
             BasisContentKeyClient.Reset();
+            BasisProvenanceClient.Reset();
             BasisClientMessageRegistry.ResetSupply();
             BasisNetworkManagement.LocalAccessTransmitter = null;
             BasisNetworkConnection.LocalPlayerPeer = null;
@@ -172,6 +173,7 @@ public static partial class BasisNetworkLifeCycle
         BasisNetworkConnection.LocalPlayerIsConnected = false;
         Basis.Scripts.Avatar.BasisLocalAvatarNetworkNotice.Reset();//the next server warns for itself
         BasisContentKeyClient.Reset();
+        BasisProvenanceClient.Reset();
         BasisClientMessageRegistry.ResetSupply();
         BasisNetworkManagement.NetworkRunning = false;
         BasisNetworkManagement.IsInitialized = false;

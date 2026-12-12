@@ -31,6 +31,7 @@ public static partial class BasisNetworkEvents
         }
         BasisAvatarHostClient.Initialize();
         BasisContentKeyClient.Initialize();
+        BasisProvenanceClient.Initialize();
         BasisNetworkPreloadManager.Initialize();
     }
 

@@ -990,6 +990,10 @@ namespace Basis.BasisUI
         public const string AvatarShareEveryone = "everyone", AvatarShareAllowed = "allowed", AvatarShareOnlyMe = "onlyme";
         public static BasisSettingsBinding<string> AvatarShareScope = new("avatarsharescope", new BasisPlatformDefault<string>(AvatarShareEveryone));
         public static BasisSettingsBinding<string> AvatarShareAllowList = new("avatarshareallowlist", new BasisPlatformDefault<string>(string.Empty));
+        // Check other players' avatars against works their authors revoked (provenance ledger).
+        public static BasisSettingsBinding<bool> AvatarProvenanceCheck = new("avatarprovenancecheck", new BasisPlatformDefault<bool>(true));
+        // Works this player registered: "workid|name" per line, for the revoke list.
+        public static BasisSettingsBinding<string> AvatarProvenanceWorks = new("avatarprovenanceworks", new BasisPlatformDefault<string>(string.Empty));
         public static BasisSettingsBinding<float> AvatarDownloadSize = new("avatardownloadsize", new BasisPlatformDefault<float> { windows = 256, android = 64, ios = 64, linux = 256, other = 256 });
 
         public static BasisSettingsBinding<float> CacheMaxSizeGB = new("cachemaxsizegb", new BasisPlatformDefault<float> { windows = 128, android = 8, ios = 8, linux = 128, other = 128 });
@@ -2639,6 +2643,8 @@ namespace Basis.BasisUI
             AvatarDownloadSize.LoadBindingValue();
             AvatarShareScope.LoadBindingValue();
             AvatarShareAllowList.LoadBindingValue();
+            AvatarProvenanceCheck.LoadBindingValue();
+            AvatarProvenanceWorks.LoadBindingValue();
             MaxConcurrentAvatarDownloads.LoadBindingValue();
             MaxConcurrentAvatarDiscLoads.LoadBindingValue();
             MaxConcurrentAvatarAddressables.LoadBindingValue();

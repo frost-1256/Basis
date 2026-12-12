@@ -411,6 +411,7 @@ namespace Basis.Scripts.Avatar
                 Player.AvatarLoadMode = Mode;
                 Player.AvatarLoadErrorMessage = null;
                 Player.AvatarSwitched();
+                if (Mode == 0) Basis.Scripts.Networking.BasisProvenanceClient.Inspect(Player);
             }
             catch (OperationCanceledException)
             {

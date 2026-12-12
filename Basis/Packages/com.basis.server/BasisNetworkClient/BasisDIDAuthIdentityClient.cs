@@ -52,6 +52,15 @@ namespace BasisNetworkClient
 #endif
         }
 
+        /// The raw Ed25519 public key of this player's did:key, or null before <see cref="GetOrSaveDID"/>.
+        public static byte[] PublicKey => Key.Item1?.V == null ? null : (byte[])Key.Item1.V.Clone();
+
+        /// Signs a provenance record as this player. The record's author must be <see cref="PublicKey"/>.
+        public static bool SignProvenance(BasisProvenanceRecord record)
+        {
+            return record != null && Key.Item2?.V != null && record.Sign(Key.Item2.V);
+        }
+
         public static bool IdentityMessage(NetworkClient Client, NetPacketReader Reader, out NetDataWriter Writer)
         {
             return RespondToChallenge(Client, Key.Item2, DID?.V, Reader, out Writer);

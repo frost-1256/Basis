@@ -6,6 +6,25 @@ public static class SettingsProviderStorage
 {
     private const string TabKey = "settings.tab.downloadsurls";
 
+    private static async void RunProvenance(System.Func<System.Threading.Tasks.Task<string>> action)
+    {
+        string message;
+        try
+        {
+            message = await action();
+        }
+        catch (System.Exception exception)
+        {
+            message = exception.Message;
+        }
+        BasisNotificationCenter.LogResolved(
+            BasisLocalization.Get("provenance.result.title"),
+            message,
+            AddressableAssets.Sprites.Information,
+            BasisNotificationStatus.Accepted,
+            BasisNotificationCategory.Avatar);
+    }
+
     public static PanelTabPage DownloadsUrlsTab(PanelTabGroup tabGroup)
     {
         PanelTabPage tab = PanelTabPage.CreateVertical(tabGroup.Descriptor.ContentParent);
@@ -26,6 +45,42 @@ public static class SettingsProviderStorage
                 new List<string> { BasisSettingsDefaults.AvatarShareEveryone, BasisSettingsDefaults.AvatarShareAllowed, BasisSettingsDefaults.AvatarShareOnlyMe },
                 new List<string> { "settings.storage.avatarShareScope.everyone", "settings.storage.avatarShareScope.allowed", "settings.storage.avatarShareScope.onlyMe" });
             shareScope.AssignBinding(BasisSettingsDefaults.AvatarShareScope);
+        }, false, _ => descriptor.ForceRebuild());
+
+        // Provenance: register the avatar I wear, revoke my works, hide revoked avatars.
+        PanelSectionToggleHelpers.CreateCollapsibleBoxedSection(container,
+            BasisLocalization.Get("settings.storage.avatarProvenance.title"), () =>
+        {
+            PanelToggle check = PanelToggle.CreateNewEntry(container);
+            check.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarProvenanceCheck"));
+            check.Descriptor.SetTooltip(BasisLocalization.Get("settings.storage.avatarProvenanceCheck.tooltip"));
+            check.AssignBinding(BasisSettingsDefaults.AvatarProvenanceCheck);
+
+            PanelButton register = PanelButton.CreateNew(container);
+            register.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarProvenanceRegister"));
+            register.Descriptor.SetTooltip(BasisLocalization.Get("settings.storage.avatarProvenanceRegister.tooltip"));
+            register.OnClicked += () => RunProvenance(Basis.Scripts.Networking.BasisProvenanceClient.RegisterCurrentAvatar);
+
+            foreach ((ulong workId, string name) in Basis.Scripts.Networking.BasisProvenanceClient.RegisteredWorks())
+            {
+                PanelButton revoke = PanelButton.CreateNew(container);
+                revoke.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarProvenanceRevoke", name));
+                revoke.Descriptor.SetTooltip(BasisLocalization.Get("settings.storage.avatarProvenanceRevoke.tooltip"));
+                bool armed = false;
+                revoke.OnClicked += () =>
+                {
+                    // Revoking cannot be undone: the first press only asks for a second one.
+                    if (!armed)
+                    {
+                        armed = true;
+                        revoke.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarProvenanceRevoke.confirm", name));
+                        return;
+                    }
+                    armed = false;
+                    revoke.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarProvenanceRevoke", name));
+                    RunProvenance(() => Basis.Scripts.Networking.BasisProvenanceClient.Revoke(workId));
+                };
+            }
         }, false, _ => descriptor.ForceRebuild());
 
         // Download limits
