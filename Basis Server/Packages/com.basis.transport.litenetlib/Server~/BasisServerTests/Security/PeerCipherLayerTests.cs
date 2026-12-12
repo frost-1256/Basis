@@ -24,6 +24,13 @@ public class PeerCipherLayerTests
     private const byte HeaderShutdownOk = 0x0D;
     private const byte HeaderPeerNotFound = 0x0E;
 
+    private static byte[] LinkShare(int size)
+    {
+        byte[] share = new byte[size];
+        CryptoRng.Fill(share);
+        return share;
+    }
+
     private sealed class Side
     {
         public byte[] Private = null!;
@@ -344,7 +351,7 @@ public class PeerCipherLayerTests
         Side serverB = Side.Create();
         byte[] nonceB = Nonce();
 
-        byte[] transcript = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, PayloadHash());
+        byte[] transcript = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, PayloadHash(), LinkShare(BasisCryptoHandshake.HybridInitiatorShareSize), LinkShare(BasisCryptoHandshake.HybridResponderShareSize));
         Assert.True(await Verifies(did, nonceB, transcript, Sign(key, transcript)));
 
         var serverBInbound = new BasisPeerCipherLayer(ServerKey(player, serverB));

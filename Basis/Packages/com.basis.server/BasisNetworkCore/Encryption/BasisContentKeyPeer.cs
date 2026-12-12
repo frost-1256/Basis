@@ -22,6 +22,7 @@ namespace Basis.Network.Core
         private readonly int attemptTimeoutMs;
         private readonly byte[] privateKey, publicKey;
         private readonly ConcurrentDictionary<string, uint[]> sessions = new ConcurrentDictionary<string, uint[]>();
+        private readonly ConcurrentDictionary<string, (uint[] Session, byte[] Share)> holderSessions = new ConcurrentDictionary<string, (uint[] Session, byte[] Share)>();
         private readonly ConcurrentDictionary<string, byte[]> held = new ConcurrentDictionary<string, byte[]>();
         private readonly ConcurrentQueue<string> heldOrder = new ConcurrentQueue<string>();
         private readonly ConcurrentDictionary<string, Task<byte[]>> owned = new ConcurrentDictionary<string, Task<byte[]>>();
@@ -85,13 +86,13 @@ namespace Basis.Network.Core
             {
                 case OpRequest:
                     {
-                        if (!reader.TryGetUShort(out ushort requester) || !reader.TryGetUInt(out uint requestId) || !TryReadBytes(reader, IdBytes, out byte[] commit) || !TryReadBytes(reader, PublicKeyBytes, out byte[] requesterPublic)) return;
+                        if (!reader.TryGetUShort(out ushort requester) || !reader.TryGetUInt(out uint requestId) || !TryReadBytes(reader, IdBytes, out byte[] commit) || !TryReadBytes(reader, RequestKeyBytes, out byte[] requesterPublic)) return;
                         offload(() => Serve(requester, requestId, commit, requesterPublic));
                         break;
                     }
                 case OpGrant:
                     {
-                        if (!reader.TryGetUShort(out ushort holder) || !reader.TryGetUInt(out uint requestId) || !TryReadBytes(reader, IdBytes, out byte[] commit) || !TryReadBytes(reader, PublicKeyBytes, out byte[] holderPublic) || !TryReadBytes(reader, NonceBytes, out byte[] nonce) || !reader.TryGetUShort(out ushort count) || count > MaxSealedBytes || !TryReadBytes(reader, count, out byte[] sealedData)) return;
+                        if (!reader.TryGetUShort(out ushort holder) || !reader.TryGetUInt(out uint requestId) || !TryReadBytes(reader, IdBytes, out byte[] commit) || !TryReadBytes(reader, GrantKeyBytes, out byte[] holderPublic) || !TryReadBytes(reader, NonceBytes, out byte[] nonce) || !reader.TryGetUShort(out ushort count) || count > MaxSealedBytes || !TryReadBytes(reader, count, out byte[] sealedData)) return;
                         if (pending.TryGetValue(requestId, out TaskCompletionSource<Reply> reply)) reply.TrySetResult(new Reply(holder, commit, holderPublic, nonce, sealedData));
                         break;
                     }
@@ -114,6 +115,7 @@ namespace Basis.Network.Core
             ownedCommits.Clear();
             owned.Clear();
             sessions.Clear();
+            holderSessions.Clear();
             Array.Clear(privateKey, 0, privateKey.Length);
         }
         private static bool Failed(Task<byte[]> task) => task.IsCompleted && (task.IsFaulted || task.IsCanceled || task.Result == null);
@@ -163,7 +165,7 @@ namespace Basis.Network.Core
                         writer.Put(requestId);
                         writer.Put(origin);
                         writer.Put(contentId, 0, IdBytes);
-                        writer.Put(publicKey, 0, PublicKeyBytes);
+                        writer.Put(publicKey, 0, RequestKeyBytes);
                     });
                     if (!sent)
                     {
@@ -180,7 +182,7 @@ namespace Basis.Network.Core
                         if (reply.Reason == ReasonUnknown || reply.Reason == ReasonOwnerLeft) return null;
                         continue;
                     }
-                    byte[] grant = Open(Session(false, reply.HolderPublic), requestId, reply.Commit, publicKey, reply.HolderPublic, reply.Nonce, reply.Sealed);
+                    byte[] grant = Open(RequesterSession(reply.HolderPublic), requestId, reply.Commit, publicKey, reply.HolderPublic, reply.Nonce, reply.Sealed);
                     if (grant == null)
                     {
                         Interlocked.Increment(ref rejected);
@@ -237,7 +239,9 @@ namespace Basis.Network.Core
                     Deny(requester, requestId, ReasonUnknown);
                     return;
                 }
-                byte[] sealedData = Seal(Session(true, requesterPublic), requestId, commit, requesterPublic, publicKey, grant, out byte[] nonce);
+                uint[] session = HolderSession(requesterPublic, out byte[] holderShare);
+                byte[] nonce = null;
+                byte[] sealedData = session == null ? null : Seal(session, requestId, commit, requesterPublic, holderShare, grant, out nonce);
                 if (sealedData == null)
                 {
                     Deny(requester, requestId, ReasonUnavailable);
@@ -248,7 +252,7 @@ namespace Basis.Network.Core
                     writer.Put(OpGrant);
                     writer.Put(requester);
                     writer.Put(requestId);
-                    writer.Put(publicKey, 0, PublicKeyBytes);
+                    writer.Put(holderShare, 0, GrantKeyBytes);
                     writer.Put(nonce, 0, NonceBytes);
                     writer.Put((ushort)sealedData.Length);
                     writer.Put(sealedData, 0, sealedData.Length);
@@ -270,12 +274,30 @@ namespace Basis.Network.Core
                 writer.Put(reason);
             });
         }
-        private uint[] Session(bool asHolder, byte[] peerPublic)
+        // Holder: one encapsulation per requester share, reused for its later asks (fresh nonce per
+        // seal), so a busy holder does not run ML-KEM for every request from the same player.
+        private uint[] HolderSession(byte[] requesterShare, out byte[] holderShare)
         {
-            if (!IsKey(peerPublic)) return null;
-            string key = string.Concat(asHolder ? "h" : "r", Hex(peerPublic));
+            holderShare = null;
+            if (!IsRequestKey(requesterShare)) return null;
+            string key = "h" + ShareName(requesterShare);
+            if (holderSessions.TryGetValue(key, out (uint[] Session, byte[] Share) cached))
+            {
+                holderShare = cached.Share;
+                return cached.Session;
+            }
+            uint[] session = HolderSessionKey(requesterShare, out holderShare);
+            if (session == null) return null;
+            if (holderSessions.Count >= MaxSessions) holderSessions.Clear();
+            holderSessions[key] = (session, holderShare);
+            return session;
+        }
+        private uint[] RequesterSession(byte[] holderShare)
+        {
+            if (!IsGrantKey(holderShare)) return null;
+            string key = "r" + ShareName(holderShare);
             if (sessions.TryGetValue(key, out uint[] session)) return session;
-            session = asHolder ? SessionKey(privateKey, peerPublic, peerPublic, publicKey) : SessionKey(privateKey, peerPublic, publicKey, peerPublic);
+            session = RequesterSessionKey(privateKey, publicKey, holderShare);
             if (session == null) return null;
             if (sessions.Count >= MaxSessions) sessions.Clear();
             sessions[key] = session;

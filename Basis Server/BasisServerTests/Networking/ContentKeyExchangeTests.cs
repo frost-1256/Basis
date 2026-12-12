@@ -171,7 +171,6 @@ public sealed class ContentKeyExchangeTests
         await net.Peers[0].Own(AvatarId, () => Task.FromResult(grant));
         Assert.Equal(grant, await net.Peers[1].ResolveAsync(0, AvatarId));
         Assert.Equal(grant, await net.Peers[2].ResolveAsync(0, AvatarId));
-        NewKeyPair(out byte[] liarPrivate, out byte[] liarPublic);
         int liarServed = 0;
         net.Intercept[1] = reader =>
         {
@@ -179,15 +178,16 @@ public sealed class ContentKeyExchangeTests
             reader.TryGetUShort(out ushort requester);
             reader.TryGetUInt(out uint requestId);
             TryReadBytes(reader, IdBytes, out byte[] asked);
-            TryReadBytes(reader, PublicKeyBytes, out byte[] requesterPublic);
-            byte[] sealedData = Seal(SessionKey(liarPrivate, requesterPublic, requesterPublic, liarPublic), requestId, asked, requesterPublic, liarPublic, MakeGrant(7), out byte[] nonce);
+            TryReadBytes(reader, RequestKeyBytes, out byte[] requesterPublic);
+            uint[] liarSession = HolderSessionKey(requesterPublic, out byte[] liarPublic);
+            byte[] sealedData = Seal(liarSession, requestId, asked, requesterPublic, liarPublic, MakeGrant(7), out byte[] nonce);
             Interlocked.Increment(ref liarServed);
             net.SendFrom(1, writer =>
             {
                 writer.Put(OpGrant);
                 writer.Put(requester);
                 writer.Put(requestId);
-                writer.Put(liarPublic, 0, PublicKeyBytes);
+                writer.Put(liarPublic, 0, GrantKeyBytes);
                 writer.Put(nonce, 0, NonceBytes);
                 writer.Put((ushort)sealedData.Length);
                 writer.Put(sealedData, 0, sealedData.Length);
@@ -361,21 +361,33 @@ public sealed class ContentKeyExchangeTests
     public void SealedKeysOpenOnlyForTheirRequestAndContent()
     {
         NewKeyPair(out byte[] requesterPrivate, out byte[] requesterPublic);
-        NewKeyPair(out byte[] holderPrivate, out byte[] holderPublic);
+        Assert.Equal(RequestKeyBytes, requesterPublic.Length);
+        uint[] holderSession = HolderSessionKey(requesterPublic, out byte[] holderPublic);
+        Assert.Equal(GrantKeyBytes, holderPublic.Length);
         byte[] grant = MakeGrant(3), commit = Commit(grant);
-        byte[] sealedData = Seal(SessionKey(holderPrivate, requesterPublic, requesterPublic, holderPublic), 42, commit, requesterPublic, holderPublic, grant, out byte[] nonce);
-        uint[] requesterSession = SessionKey(requesterPrivate, holderPublic, requesterPublic, holderPublic);
+        byte[] sealedData = Seal(holderSession, 42, commit, requesterPublic, holderPublic, grant, out byte[] nonce);
+        uint[] requesterSession = RequesterSessionKey(requesterPrivate, requesterPublic, holderPublic);
+        Assert.NotNull(requesterSession);
+        Assert.Equal(holderSession, requesterSession);
         Assert.False(sealedData.AsSpan(0, grant.Length).SequenceEqual(grant));
         Assert.Equal(grant, Open(requesterSession, 42, commit, requesterPublic, holderPublic, nonce, sealedData));
         Assert.Null(Open(requesterSession, 43, commit, requesterPublic, holderPublic, nonce, sealedData));
         Assert.Null(Open(requesterSession, 42, Commit(MakeGrant(3)), requesterPublic, holderPublic, nonce, sealedData));
+        // Another requester cannot open it, even when it learns both shares.
         NewKeyPair(out byte[] otherPrivate, out byte[] otherPublic);
-        Assert.Null(Open(SessionKey(otherPrivate, holderPublic, otherPublic, holderPublic), 42, commit, otherPublic, holderPublic, nonce, sealedData));
+        uint[] otherSession = RequesterSessionKey(otherPrivate, otherPublic, holderPublic);
+        Assert.True(otherSession == null || Open(otherSession, 42, commit, otherPublic, holderPublic, nonce, sealedData) == null);
+        uint[] wrongPrivate = RequesterSessionKey(otherPrivate, requesterPublic, holderPublic);
+        Assert.True(wrongPrivate == null || Open(wrongPrivate, 42, commit, requesterPublic, holderPublic, nonce, sealedData) == null);
+        // Malformed shares are refused outright.
+        Assert.Null(RequesterSessionKey(requesterPrivate, requesterPublic, new byte[GrantKeyBytes - 1]));
+        Assert.Null(HolderSessionKey(new byte[RequestKeyBytes - 1], out _));
         byte[] tampered = (byte[])sealedData.Clone();
         tampered[5] ^= 1;
         Assert.Null(Open(requesterSession, 42, commit, requesterPublic, holderPublic, nonce, tampered));
         byte[] otherGrant = MakeGrant(3);
-        byte[] honestlySealedWrongKeys = Seal(SessionKey(holderPrivate, requesterPublic, requesterPublic, holderPublic), 42, commit, requesterPublic, holderPublic, otherGrant, out byte[] otherNonce);
+        uint[] otherHolderSession = HolderSessionKey(requesterPublic, out byte[] otherHolderPublic);
+        byte[] honestlySealedWrongKeys = Seal(otherHolderSession, 42, commit, requesterPublic, otherHolderPublic, otherGrant, out byte[] otherNonce);
         Assert.Null(Open(requesterSession, 42, commit, requesterPublic, holderPublic, otherNonce, honestlySealedWrongKeys));
         Assert.Equal(grant, GrantFromToken(Token(grant)));
         Assert.Null(GrantFromToken(GrantPrefix + "!!"));
@@ -392,15 +404,12 @@ public sealed class ContentKeyExchangeTests
     [Fact]
     public void CurrentClientsFallBackOnlyToServersTheyCanSpeakTo()
     {
-        Assert.True(BasisNetworkVersion.TryGetFallback(BasisNetworkVersion.PasswordRecordsVersion, out bool legacy, out ushort protocol));
-        Assert.False(legacy);
-        Assert.Equal(57, protocol);
-        Assert.True(BasisNetworkVersion.TryGetFallback(BasisNetworkVersion.LegacyLoginVersion, out legacy, out protocol));
-        Assert.True(legacy);
-        Assert.Equal(0, protocol);
-        Assert.True(BasisNetworkVersion.TryGetFallback(58, out legacy, out protocol));
-        Assert.False(legacy);
-        Assert.Equal(58, protocol);
+        // Protocol 60 is post-quantum only: falling back to an older server would drop the
+        // ML-KEM half of every key exchange, so a current client never does.
+        Assert.False(BasisNetworkVersion.TryGetFallback(BasisNetworkVersion.PasswordRecordsVersion, out _, out _));
+        Assert.False(BasisNetworkVersion.TryGetFallback(BasisNetworkVersion.LegacyLoginVersion, out _, out _));
+        Assert.False(BasisNetworkVersion.TryGetFallback(58, out _, out _));
+        Assert.False(BasisNetworkVersion.TryGetFallback(59, out _, out _));
         Assert.False(BasisNetworkVersion.TryGetFallback(56, out _, out _));
         Assert.False(BasisNetworkVersion.TryGetFallback(BasisNetworkVersion.ServerVersion, out _, out _));
         Assert.False(BasisNetworkVersion.TryGetFallback((ushort)(BasisNetworkVersion.ServerVersion + 1), out _, out _));

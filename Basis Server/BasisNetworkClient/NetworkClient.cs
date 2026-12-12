@@ -72,11 +72,13 @@ public class NetworkClient
         }
     }
     /// <summary>
-    /// Derives the client-to-server key from the server's X25519 key and seals everything sent
-    /// to the server with it from now on. Call once per connection, after signing the login.
+    /// Derives the client-to-server login key from the server's X25519 key and seals everything sent
+    /// to the server with it, until <see cref="TryUpgradeServerLink"/> moves the link to
+    /// <paramref name="PostQuantumLinkKey"/>. Call once per connection, after signing the login.
     /// </summary>
-    public bool TrySealToServer(byte[] ServerEphemeralPublic)
+    public bool TrySealToServer(byte[] ServerEphemeralPublic, byte[] PostQuantumLinkKey)
     {
+        PendingLinkKey = PostQuantumLinkKey;
         byte[] PrivateKey = ConnectionPrivateKey;
         ConnectionPrivateKey = null;
         if (peer == null || PrivateKey == null)
@@ -88,6 +90,19 @@ public class NetworkClient
             return false;
         }
         return peer.SealOutbound(Key);
+    }
+    // The post-quantum client-to-server key, held from the login response until the server says it
+    // can open it. Sending under it before then would only get the datagrams dropped.
+    private byte[] PendingLinkKey;
+    /// <summary>
+    /// Moves everything sent to the server, resends included, from the X25519 login key to the
+    /// post-quantum link key. Call once, when the server confirms it has the key.
+    /// </summary>
+    public bool TryUpgradeServerLink()
+    {
+        byte[] Key = PendingLinkKey;
+        PendingLinkKey = null;
+        return peer != null && Key != null && peer.RekeyOutbound(Key);
     }
     public void Poll()
     {

@@ -71,6 +71,20 @@ public class DidLoginChannelBindingTests
         return (await didAuth.VerifyResponse(response, challenge, new Payload(transcript))).IsOk;
     }
 
+    // One post-quantum link exchange shared by the transcript tests; the shares are just more
+    // signed fields here, their own derivation is covered in PostQuantumHandshakeTests.
+    private static readonly (byte[] Server, byte[] Client) Link = MakeLink();
+
+    private static (byte[] Server, byte[] Client) MakeLink()
+    {
+        BasisCryptoHandshake.GenerateHybridInitiator(out _, out byte[] server);
+        Assert.True(BasisCryptoHandshake.EncapsulateServerLink(server, out byte[] client, out _));
+        return (server, client);
+    }
+
+    private static byte[] Transcript(string did, string serverId, byte[] nonce, byte[] clientPublic, byte[] serverPublic, byte[] payloadHash)
+        => BasisDidLoginTranscript.Build(did, serverId, nonce, clientPublic, serverPublic, payloadHash, Link.Server, Link.Client);
+
     private static byte[] Nonce()
     {
         byte[] nonce = new byte[BasisDidLoginTranscript.MinNonceSize];
@@ -145,7 +159,7 @@ public class DidLoginChannelBindingTests
         Side client = Side.Create();
         Side server = Side.Create();
         byte[] nonce = Nonce();
-        byte[] transcript = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonce, client.Public, server.Public, PayloadHash());
+        byte[] transcript = Transcript(did.V, "did:key:server-b", nonce, client.Public, server.Public, PayloadHash());
 
         Assert.True(await Verifies(did, nonce, transcript, Sign(key, transcript)));
     }
@@ -155,7 +169,7 @@ public class DidLoginChannelBindingTests
     {
         var (key, did) = NewPlayer();
         byte[] nonce = Nonce();
-        byte[] transcript = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonce, Side.Create().Public, Side.Create().Public, PayloadHash());
+        byte[] transcript = Transcript(did.V, "did:key:server-b", nonce, Side.Create().Public, Side.Create().Public, PayloadHash());
 
         Assert.False(await Verifies(did, nonce, transcript, Sign(key, nonce)));
     }
@@ -167,18 +181,21 @@ public class DidLoginChannelBindingTests
         byte[] c = Side.Create().Public;
         byte[] s = Side.Create().Public;
         byte[] h = PayloadHash();
-        byte[] baseline = BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, c, s, h);
+        byte[] baseline = Transcript("did:key:a", "did:key:b", nonce, c, s, h);
 
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:x", "did:key:b", nonce, c, s, h));
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:x", nonce, c, s, h));
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", Nonce(), c, s, h));
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, Side.Create().Public, s, h));
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, c, Side.Create().Public, h));
-        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, c, s, PayloadHash()));
+        Assert.NotEqual(baseline, Transcript("did:key:x", "did:key:b", nonce, c, s, h));
+        Assert.NotEqual(baseline, Transcript("did:key:a", "did:key:x", nonce, c, s, h));
+        Assert.NotEqual(baseline, Transcript("did:key:a", "did:key:b", Nonce(), c, s, h));
+        Assert.NotEqual(baseline, Transcript("did:key:a", "did:key:b", nonce, Side.Create().Public, s, h));
+        Assert.NotEqual(baseline, Transcript("did:key:a", "did:key:b", nonce, c, Side.Create().Public, h));
+        Assert.NotEqual(baseline, Transcript("did:key:a", "did:key:b", nonce, c, s, PayloadHash()));
+        var other = MakeLink();
+        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, c, s, h, other.Server, Link.Client));
+        Assert.NotEqual(baseline, BasisDidLoginTranscript.Build("did:key:a", "did:key:b", nonce, c, s, h, Link.Server, other.Client));
         // Length prefixes keep a byte from moving across a field boundary unnoticed.
         Assert.NotEqual(
-            BasisDidLoginTranscript.Build("did:key:ab", "c", nonce, c, s, h),
-            BasisDidLoginTranscript.Build("did:key:a", "bc", nonce, c, s, h));
+            Transcript("did:key:ab", "c", nonce, c, s, h),
+            Transcript("did:key:a", "bc", nonce, c, s, h));
     }
 
     [Fact]
@@ -217,8 +234,8 @@ public class DidLoginChannelBindingTests
         byte[] nonceB = Nonce();
         byte[] payload = PayloadHash();
 
-        byte[] playerSigned = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, payload);
-        byte[] serverBExpects = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, relay.Public, serverB.Public, payload);
+        byte[] playerSigned = Transcript(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, payload);
+        byte[] serverBExpects = Transcript(did.V, "did:key:server-b", nonceB, relay.Public, serverB.Public, payload);
 
         Assert.False(await Verifies(did, nonceB, serverBExpects, Sign(key, playerSigned)));
     }
@@ -233,8 +250,8 @@ public class DidLoginChannelBindingTests
         byte[] sent = ConnectPayload(player.Public, LifecycleSupport.MakeReady(did.V, "Connie"));
         byte[] altered = ConnectPayload(player.Public, LifecycleSupport.MakeReady(did.V, "Somebody Else"));
 
-        byte[] playerSigned = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, BasisDidLoginTranscript.HashConnectionPayload(sent, 0, sent.Length));
-        byte[] serverBExpects = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, BasisDidLoginTranscript.HashConnectionPayload(altered, 0, altered.Length));
+        byte[] playerSigned = Transcript(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, BasisDidLoginTranscript.HashConnectionPayload(sent, 0, sent.Length));
+        byte[] serverBExpects = Transcript(did.V, "did:key:server-b", nonceB, player.Public, serverB.Public, BasisDidLoginTranscript.HashConnectionPayload(altered, 0, altered.Length));
 
         Assert.True(await Verifies(did, nonceB, playerSigned, Sign(key, playerSigned)));
         Assert.False(await Verifies(did, nonceB, serverBExpects, Sign(key, playerSigned)));
@@ -249,8 +266,8 @@ public class DidLoginChannelBindingTests
         byte[] nonce = Nonce();
         byte[] payload = PayloadHash();
 
-        byte[] forA = BasisDidLoginTranscript.Build(did.V, "did:key:server-a", nonce, player.Public, server.Public, payload);
-        byte[] forB = BasisDidLoginTranscript.Build(did.V, "did:key:server-b", nonce, player.Public, server.Public, payload);
+        byte[] forA = Transcript(did.V, "did:key:server-a", nonce, player.Public, server.Public, payload);
+        byte[] forB = Transcript(did.V, "did:key:server-b", nonce, player.Public, server.Public, payload);
 
         Assert.False(await Verifies(did, nonce, forB, Sign(key, forA)));
     }
@@ -271,6 +288,8 @@ public class DidLoginAdmissionTests
         public byte[] ClientPrivate = null!;
         public byte[] ClientPublic = null!;
         public byte[] PayloadHash = null!;
+        public byte[]? ClientLinkShare;
+        public byte[]? LinkKey;
         public PrivKey PlayerKey = null!;
         public Did PlayerDid = null!;
     }
@@ -340,37 +359,74 @@ public class DidLoginAdmissionTests
         return true;
     }
 
-    private static (byte[] Nonce, byte[] ServerPublic, string ServerId) ReadChallenge(FakeNetPeer peer)
+    private static (byte[] Nonce, byte[] ServerPublic, string ServerId, byte[] ServerLinkShare) ReadChallenge(FakeNetPeer peer)
     {
         byte[] data;
-        lock (peer.Sent) data = Assert.Single(peer.Sent, s => s.Channel == BasisNetworkCommons.AuthIdentityChannel).Data;
+        lock (peer.Sent) data = Assert.Single(peer.Sent, s => s.Channel == BasisNetworkCommons.AuthIdentityChannel && s.Data.Length > 0 && s.Data[0] == BasisDidLoginTranscript.ChallengeMessage).Data;
         var reader = new NetDataReader(data);
+        Assert.Equal(BasisDidLoginTranscript.ChallengeMessage, reader.GetByte());
         var bytes = new BytesMessage();
         Assert.True(bytes.Deserialize(reader, out byte[] nonce));
         Assert.True(bytes.Deserialize(reader, out byte[] serverPublic));
         Assert.True(bytes.Deserialize(reader, out byte[] serverId));
-        return (nonce, serverPublic, System.Text.Encoding.UTF8.GetString(serverId));
+        Assert.True(bytes.Deserialize(reader, out byte[] serverLinkShare));
+        Assert.Equal(0, reader.AvailableBytes);
+        return (nonce, serverPublic, System.Text.Encoding.UTF8.GetString(serverId), serverLinkShare);
+    }
+
+    internal static bool SentLinkUpgraded(FakeNetPeer peer)
+    {
+        lock (peer.Sent) return peer.Sent.Any(s => s.Channel == BasisNetworkCommons.AuthIdentityChannel && s.Data.Length == 1 && s.Data[0] == BasisDidLoginTranscript.LinkUpgradedMessage);
+    }
+
+    // What the real client does with the challenge: encapsulate to the server's link share once.
+    private static void EnsureLinkShare(Login login)
+    {
+        if (login.ClientLinkShare != null) return;
+        var (_, _, _, serverLinkShare) = ReadChallenge(login.Peer);
+        Assert.True(BasisCryptoHandshake.EncapsulateServerLink(serverLinkShare, out byte[] clientShare, out byte[] secret));
+        login.ClientLinkShare = clientShare;
+        login.LinkKey = secret;
+    }
+
+    // A transcript for this login with its link shares; the other fields are the caller's, so a test
+    // can sign what a relay would have it sign.
+    private static byte[] LinkTranscript(Login login, string did, string serverId, byte[] nonce, byte[] clientPublic, byte[] serverPublic, byte[] payloadHash)
+    {
+        EnsureLinkShare(login);
+        var (_, _, _, serverLinkShare) = ReadChallenge(login.Peer);
+        return BasisDidLoginTranscript.Build(did, serverId, nonce, clientPublic, serverPublic, payloadHash, serverLinkShare, login.ClientLinkShare);
     }
 
     private static byte[] GenuineTranscript(Login login)
     {
-        var (nonce, serverPublic, serverId) = ReadChallenge(login.Peer);
-        return BasisDidLoginTranscript.Build(login.PlayerDid.V, serverId, nonce, login.ClientPublic, serverPublic, login.PayloadHash);
+        var (nonce, serverPublic, serverId, _) = ReadChallenge(login.Peer);
+        return LinkTranscript(login, login.PlayerDid.V, serverId, nonce, login.ClientPublic, serverPublic, login.PayloadHash);
+    }
+
+    // The client's post-quantum link key for a transcript, as BasisDIDAuthIdentityClient derives it.
+    private static byte[] ClientLinkKey(Login login, byte[] transcript)
+    {
+        EnsureLinkShare(login);
+        return BasisCryptoHandshake.DeriveServerLinkKey(login.LinkKey, transcript);
     }
 
     private static Task<bool> Answer(Login login, byte[] transcript)
     {
         Assert.True(Ed25519.Sign(login.PlayerKey, new Payload(transcript), out Signature? sig));
         var entry = login.Identity.AuthIdentity[login.Peer.Id];
-        return login.Identity.RecvChallengeResponse(new Response(sig!, new DidUrlFragment(string.Empty)), entry.Challenge, entry.Transcript);
+        byte[] expected = GenuineTranscript(login);
+        return login.Identity.RecvChallengeResponse(new Response(sig!, new DidUrlFragment(string.Empty)), entry.Challenge, expected);
     }
 
-    private static void Respond(Login login, byte[] transcript)
+    private static void Respond(Login login, byte[] transcript, byte[]? linkShare = null, bool omitLinkShare = false)
     {
+        EnsureLinkShare(login);
         Assert.True(Ed25519.Sign(login.PlayerKey, new Payload(transcript), out Signature? sig));
         var writer = new NetDataWriter();
         new BytesMessage().Serialize(writer, sig!.V);
         new BytesMessage().Serialize(writer, System.Text.Encoding.UTF8.GetBytes("N/A"));
+        if (!omitLinkShare) new BytesMessage().Serialize(writer, linkShare ?? login.ClientLinkShare!);
         BasisServerHandle.BasisServerHandleEvents.HandleAuth(NetPacketReader.Create(writer.CopyData(), 0, writer.Length, static () => { }), login.Peer);
     }
 
@@ -395,7 +451,7 @@ public class DidLoginAdmissionTests
         try
         {
             Assert.True(login.Request.AcceptedAwaitingSeal);
-            var (nonce, serverPublic, serverId) = ReadChallenge(login.Peer);
+            var (nonce, serverPublic, serverId, _) = ReadChallenge(login.Peer);
             Assert.True(nonce.Length >= BasisDidLoginTranscript.MinNonceSize);
             Assert.Equal(NetworkServer.Configuration.ServerUUID, serverId);
             Assert.True(Guid.TryParseExact(serverId, "N", out _));
@@ -439,22 +495,108 @@ public class DidLoginAdmissionTests
     }
 
     [Fact]
+    public void GenuineLogin_StagesThePostQuantumLinkKey_AndTellsTheClientToSwitch()
+    {
+        using var scope = new ServerStaticsScope();
+        Login login = Connect();
+        try
+        {
+            byte[] transcript = GenuineTranscript(login);
+            Respond(login, transcript);
+            Assert.True(WaitFor(() => Admitted(login) || login.Peer.DisconnectCalls > 0));
+            Assert.True(Admitted(login));
+
+            // The server derived the same post-quantum key the client did, staged it behind the
+            // X25519 login key, and told the client to switch.
+            Assert.NotNull(login.Peer.NextInboundKey);
+            Assert.Equal(ClientLinkKey(login, transcript), login.Peer.NextInboundKey);
+            Assert.NotEqual(login.Peer.InboundKey, login.Peer.NextInboundKey);
+            Assert.True(SentLinkUpgraded(login.Peer));
+        }
+        finally
+        {
+            Release(login);
+        }
+    }
+
+    [Fact]
+    public void Login_WithoutALinkShare_IsRefused()
+    {
+        using var scope = new ServerStaticsScope();
+        Login login = Connect();
+        try
+        {
+            Respond(login, GenuineTranscript(login), omitLinkShare: true);
+            Assert.True(WaitFor(() => login.Peer.DisconnectCalls > 0));
+            Assert.False(Admitted(login));
+            Assert.Null(login.Peer.NextInboundKey);
+            Assert.False(SentLinkUpgraded(login.Peer));
+        }
+        finally
+        {
+            Release(login);
+        }
+    }
+
+    [Fact]
+    public void Login_WithALinkShareTheSignatureDoesNotCover_IsRefused()
+    {
+        // A relay that swaps in its own link share, to hold the post-quantum key itself, breaks
+        // the signature: the share is a signed transcript field.
+        using var scope = new ServerStaticsScope();
+        Login login = Connect();
+        try
+        {
+            byte[] transcript = GenuineTranscript(login);
+            var (_, _, _, serverLinkShare) = ReadChallenge(login.Peer);
+            Assert.True(BasisCryptoHandshake.EncapsulateServerLink(serverLinkShare, out byte[] relayShare, out _));
+            Respond(login, transcript, linkShare: relayShare);
+            Assert.True(WaitFor(() => login.Peer.DisconnectCalls > 0));
+            Assert.False(Admitted(login));
+            Assert.Null(login.Peer.NextInboundKey);
+        }
+        finally
+        {
+            Release(login);
+        }
+    }
+
+    [Fact]
+    public void TransportThatCannotRotateKeys_IsRefusedAfterTheSignature()
+    {
+        using var scope = new ServerStaticsScope();
+        Login login = Connect();
+        try
+        {
+            login.Peer.CanRekey = false;
+            Respond(login, GenuineTranscript(login));
+            Assert.True(WaitFor(() => login.Peer.DisconnectCalls > 0));
+            Assert.False(Admitted(login));
+            Assert.Equal("Transport cannot protect the connection.", RefusalReason(login.Peer));
+        }
+        finally
+        {
+            Release(login);
+        }
+    }
+
+    [Fact]
     public async Task RelayedLogin_SignedForAnotherServerConnectionOrPayload_IsRefused()
     {
         using var scope = new ServerStaticsScope();
         Login login = Connect();
         try
         {
-            var (nonce, serverPublic, serverId) = ReadChallenge(login.Peer);
+            var (nonce, serverPublic, serverId, _) = ReadChallenge(login.Peer);
             BasisCryptoHandshake.GenerateKeyPair(out _, out byte[] relayPublic);
             byte[] relayPayload = DidLoginChannelBindingTests.ConnectPayload(login.ClientPublic, LifecycleSupport.MakeReady(login.PlayerDid.V, "Somebody Else"));
             byte[] relayHash = BasisDidLoginTranscript.HashConnectionPayload(relayPayload, 0, relayPayload.Length);
 
             // The player signed this server's nonce, but for the relay's connection, name or payload.
-            Assert.False(await Answer(login, BasisDidLoginTranscript.Build(login.PlayerDid.V, "relay-server-uuid", nonce, login.ClientPublic, serverPublic, login.PayloadHash)));
-            Assert.False(await Answer(login, BasisDidLoginTranscript.Build(login.PlayerDid.V, serverId, nonce, login.ClientPublic, relayPublic, login.PayloadHash)));
-            Assert.False(await Answer(login, BasisDidLoginTranscript.Build(login.PlayerDid.V, serverId, nonce, relayPublic, serverPublic, login.PayloadHash)));
-            Assert.False(await Answer(login, BasisDidLoginTranscript.Build(login.PlayerDid.V, serverId, nonce, login.ClientPublic, serverPublic, relayHash)));
+            Assert.False(await Answer(login, LinkTranscript(login, login.PlayerDid.V, "relay-server-uuid", nonce, login.ClientPublic, serverPublic, login.PayloadHash)));
+            Assert.False(await Answer(login, LinkTranscript(login, login.PlayerDid.V, serverId, nonce, login.ClientPublic, relayPublic, login.PayloadHash)));
+            Assert.False(await Answer(login, LinkTranscript(login, login.PlayerDid.V, serverId, nonce, relayPublic, serverPublic, login.PayloadHash)));
+            Assert.False(await Answer(login, LinkTranscript(login, login.PlayerDid.V, serverId, nonce, login.ClientPublic, serverPublic, relayHash)));
         }
         finally
         {
@@ -469,8 +611,8 @@ public class DidLoginAdmissionTests
         Login login = Connect();
         try
         {
-            var (nonce, serverPublic, _) = ReadChallenge(login.Peer);
-            Respond(login, BasisDidLoginTranscript.Build(login.PlayerDid.V, "relay-server-uuid", nonce, login.ClientPublic, serverPublic, login.PayloadHash));
+            var (nonce, serverPublic, _, _) = ReadChallenge(login.Peer);
+            Respond(login, LinkTranscript(login, login.PlayerDid.V, "relay-server-uuid", nonce, login.ClientPublic, serverPublic, login.PayloadHash));
             Assert.True(WaitFor(() => login.Peer.DisconnectCalls > 0));
 
             Assert.False(Admitted(login));

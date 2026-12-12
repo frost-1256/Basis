@@ -244,7 +244,7 @@ public sealed class AvatarHostRelayWireTests
         NetworkServer.Configuration = new Configuration { AvatarHostMaxMegabytes = 8, AvatarHostCacheMegabytes = 16 };
         FakeNetPeer owner = LifecycleSupport.Peer(LifecycleSupport.NextPeerId()), alice = LifecycleSupport.Peer(LifecycleSupport.NextPeerId());
         foreach (FakeNetPeer peer in new[] { owner, alice }) NetworkServer.AuthenticatedPeers[peer.Id] = peer;
-        NetworkServer.SetPeerProtocol(owner, BasisNetworkVersion.OldestClientVersion);
+        NetworkServer.SetPeerProtocol(owner, (ushort)(BasisNetworkVersion.ShareAskVersion - 1));
         NetworkServer.SetPeerProtocol(alice, BasisNetworkVersion.ServerVersion);
         const string url = "https://example.invalid/b.bee";
         try

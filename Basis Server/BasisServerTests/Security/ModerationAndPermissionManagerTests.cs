@@ -102,6 +102,16 @@ internal sealed class FakeNetPeer : NetPeer
         InboundKey = key;
         return true;
     }
+
+    public bool CanRekey { get; set; } = true;
+    public byte[]? NextInboundKey { get; private set; }
+
+    public bool AcceptNextInbound(byte[] key)
+    {
+        if (!CanRekey || InboundKey == null) return false;
+        NextInboundKey = key;
+        return true;
+    }
 }
 
 internal sealed class MapAuthIdentity : IAuthIdentity

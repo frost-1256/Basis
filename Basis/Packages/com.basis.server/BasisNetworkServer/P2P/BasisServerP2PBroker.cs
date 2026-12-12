@@ -224,7 +224,7 @@ namespace BasisNetworkServer
             TrackPeerSession(msg.otherPlayerId, msg.sessionToken);
 
             BNL.Log($"[P2P] Forwarding Request from peer {sender.Id} to peer {msg.otherPlayerId} (token {Preview(msg.sessionToken)}).");
-            SendSub(target, BasisNetworkCommons.P2PSub_Request, msg.sessionToken, (ushort)sender.Id, msg.ephemeralPublicKey);
+            SendSub(target, BasisNetworkCommons.P2PSub_Request, msg.sessionToken, (ushort)sender.Id, OnlyKind(msg.ephemeralPublicKey, BasisP2PSignalMessage.KeyInitiatorShare));
 
             // ServerArmed confirms registration before either side starts punching, avoiding a race.
             SendSub(sender, BasisNetworkCommons.P2PSub_ServerArmed, msg.sessionToken, msg.otherPlayerId);
@@ -248,7 +248,7 @@ namespace BasisNetworkServer
             if (NetworkServer.AuthenticatedPeers.TryGetValue(s.InitiatorPeerId, out NetPeer initiator))
             {
                 BNL.Log($"[P2P] Accept from peer {sender.Id} (token {Preview(s.Token)}); session armed, forwarding to initiator {s.InitiatorPeerId}.");
-                SendSub(initiator, BasisNetworkCommons.P2PSub_Accept, s.Token, (ushort)sender.Id, msg.ephemeralPublicKey);
+                SendSub(initiator, BasisNetworkCommons.P2PSub_Accept, s.Token, (ushort)sender.Id, OnlyKind(msg.ephemeralPublicKey, BasisP2PSignalMessage.KeyResponderShare));
             }
             else
             {
@@ -455,6 +455,11 @@ namespace BasisNetworkServer
                 inner.TryRemove(token, out _);
             }
         }
+
+        // A request relays only an initiator share and an accept only a responder share, so a client
+        // cannot hand its peer a key of the wrong role; the peer then fails the key setup and the
+        // direct link is never opened unencrypted.
+        private static byte[] OnlyKind(byte[] share, byte kind) => BasisP2PSignalMessage.KindOf(share) == kind ? share : null;
 
         private static void SendSub(NetPeer to, byte sub, string token, ushort otherPlayerId, byte[] ephemeralPublicKey = null)
         {

@@ -73,6 +73,7 @@ public class LiteNetLibDidLoginTests
         Did player = DidKeyResolver.EncodePubkeyAsDid(Ed25519.ConvertPrivkeyToPubkey(playerKey)!);
         var client = new NetworkClient();
         int answered = 0;
+        int upgraded = 0;
         try
         {
             NetPeer clientPeer = client.StartClient("127.0.0.1", port, LifecycleSupport.MakeReady(player.V, "Connie"), new byte[] { 1 },
@@ -83,8 +84,16 @@ public class LiteNetLibDidLoginTests
                 if (channel == BasisNetworkCommons.AuthIdentityChannel &&
                     BasisDIDAuthIdentityClient.RespondToChallenge(client, playerKey, player.V, reader, out NetDataWriter writer))
                 {
-                    Interlocked.Increment(ref answered);
-                    peer.Send(writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+                    // The challenge gets an answer; LinkUpgraded only switches the client's key.
+                    if (writer.Length > 0)
+                    {
+                        Interlocked.Increment(ref answered);
+                        peer.Send(writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+                    }
+                    else
+                    {
+                        Interlocked.Increment(ref upgraded);
+                    }
                 }
                 reader.Recycle();
             };
@@ -96,6 +105,9 @@ public class LiteNetLibDidLoginTests
             Assert.True(identity.NetIDToUUID(serverPeer, out string uuid));
             Assert.Equal(player.V, uuid);
 
+            // The server staged the post-quantum key and told the client, which moved onto it; the
+            // chat message below only arrives if both ended up on the same key.
+            Assert.True(WaitFor(() => Volatile.Read(ref upgraded) == 1));
             clientPeer.Send(new byte[] { 4, 5, 6 }, BasisNetworkCommons.ChatChannel, DeliveryMethod.ReliableOrdered);
             Assert.True(WaitFor(() => !received.IsEmpty));
             Assert.True(received.TryDequeue(out var message));

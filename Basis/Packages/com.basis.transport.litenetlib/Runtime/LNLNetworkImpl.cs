@@ -187,6 +187,18 @@ namespace Basis.Network.Core
             return true;
         }
 
+        bool NetPeer.RekeyOutbound(byte[] key)
+        {
+            if (!(peer.OutboundPacketLayer is BasisPeerCipherLayer sealing) || !sealing.HasKey) return false;
+            sealing.SetKey(key);
+            return true;
+        }
+
+        bool NetPeer.AcceptNextInbound(byte[] key)
+        {
+            return peer.InboundPacketLayer is BasisPeerCipherLayer opening && opening.SetNextKey(key);
+        }
+
         void NetPeer.ExpectSealedOutbound()
         {
             if (peer.OutboundPacketLayer == null) peer.SetOutboundPacketLayer(new BasisPeerCipherLayer());

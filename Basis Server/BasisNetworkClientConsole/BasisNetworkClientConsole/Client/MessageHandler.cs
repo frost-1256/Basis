@@ -423,7 +423,8 @@ namespace Basis.Network
         {
             if (identity != null && identity.TryRespondToChallenge(reader, out NetDataWriter writer))
             {
-                peer.Send(writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+                // An empty writer is the server confirming the post-quantum link key: nothing to answer.
+                if (writer.Length > 0) peer.Send(writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
             }
             else
             {

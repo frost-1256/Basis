@@ -21,7 +21,7 @@ namespace Basis.Network.Server.Generic
                     writer.Put((ushort)requesterPeerId);
                     writer.Put(requestId);
                     writer.Put(commit, 0, IdBytes);
-                    writer.Put(requesterPublic, 0, PublicKeyBytes);
+                    writer.Put(requesterPublic, 0, RequestKeyBytes);
                 });
             }
             public void ForwardGrant(int requesterPeerId, int holderPeerId, uint requestId, byte[] commit, byte[] holderPublic, byte[] nonce, byte[] data, int offset, int count)
@@ -32,7 +32,7 @@ namespace Basis.Network.Server.Generic
                     writer.Put((ushort)holderPeerId);
                     writer.Put(requestId);
                     writer.Put(commit, 0, IdBytes);
-                    writer.Put(holderPublic, 0, PublicKeyBytes);
+                    writer.Put(holderPublic, 0, GrantKeyBytes);
                     writer.Put(nonce, 0, NonceBytes);
                     writer.Put((ushort)count);
                     writer.Put(data, offset, count);
@@ -170,11 +170,11 @@ namespace Basis.Network.Server.Generic
                     if (TryReadBytes(reader, IdBytes, out byte[] droppedCommit)) ledger.Drop(peerId, droppedCommit);
                     break;
                 case OpRequest:
-                    if (reader.TryGetUInt(out uint requestId) && reader.TryGetUShort(out ushort origin) && TryReadBytes(reader, IdBytes, out byte[] contentId) && TryReadBytes(reader, PublicKeyBytes, out byte[] requesterPublic)) ledger.Request(peerId, requestId, origin, contentId, requesterPublic);
+                    if (reader.TryGetUInt(out uint requestId) && reader.TryGetUShort(out ushort origin) && TryReadBytes(reader, IdBytes, out byte[] contentId) && TryReadBytes(reader, RequestKeyBytes, out byte[] requesterPublic)) ledger.Request(peerId, requestId, origin, contentId, requesterPublic);
                     break;
                 case OpGrant:
                     {
-                        if (!reader.TryGetUShort(out ushort requester) || !reader.TryGetUInt(out uint grantedId) || !TryReadBytes(reader, PublicKeyBytes, out byte[] holderPublic) || !TryReadBytes(reader, NonceBytes, out byte[] nonce) || !reader.TryGetUShort(out ushort count)) return;
+                        if (!reader.TryGetUShort(out ushort requester) || !reader.TryGetUInt(out uint grantedId) || !TryReadBytes(reader, GrantKeyBytes, out byte[] holderPublic) || !TryReadBytes(reader, NonceBytes, out byte[] nonce) || !reader.TryGetUShort(out ushort count)) return;
                         if (count <= TagBytes || count > MaxSealedBytes || count > reader.AvailableBytes)
                         {
                             ledger.Denied(peerId, requester, grantedId, ReasonUnavailable);

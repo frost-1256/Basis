@@ -18,6 +18,12 @@ namespace Basis.Network.Core
 	/// the key holder can keep the connection alive. A counter already seen, or more than
 	/// <see cref="ReplayWindowSize"/> behind the newest, is dropped too (RFC 4303, section 3.4.3);
 	/// the window only moves on datagrams that authenticate.
+	///
+	/// Rekeying: outbound, <see cref="SetKey"/> swaps the key in place and keeps the nonce counter
+	/// running, so a resend after the swap goes out under the new key. Inbound,
+	/// <see cref="SetNextKey"/> stages a second key; datagrams that do not open with the current key
+	/// are tried with it, and the first one that opens promotes it, after which the old key is gone.
+	/// The sender's counter never goes backwards across the swap, so one replay window covers both.
 	public sealed class BasisPeerCipherLayer : PacketLayerBase
 	{
 		public const int ReplayWindowSize = BasisReplayWindow.Size;
@@ -27,6 +33,7 @@ namespace Basis.Network.Core
 
 		private readonly BasisReplayWindow _window = new BasisReplayWindow();
 		private volatile BasisAeadCipher? _cipher;
+		private volatile BasisAeadCipher? _next;
 		private volatile bool _proven;
 		private long _sendCounter;
 
@@ -46,6 +53,18 @@ namespace Basis.Network.Core
 		public void SetKey(byte[] key)
 		{
 			_cipher = new BasisAeadCipher(key);
+		}
+
+		/// True while a key staged with <see cref="SetNextKey"/> has not been used by the peer yet.
+		public bool HasPendingKey => _next != null;
+
+		/// Inbound only: stages <paramref name="key"/> to replace the current key as soon as the peer
+		/// sends anything sealed with it. False when there is no current key to rotate away from.
+		public bool SetNextKey(byte[] key)
+		{
+			if (_cipher == null) return false;
+			_next = new BasisAeadCipher(key);
+			return true;
 		}
 
 		public override int ExtraSizeFor(byte property) => _cipher == null || IsPeerNotFound(property) ? 0 : BasisCryptoLayer.Overhead;
@@ -75,6 +94,14 @@ namespace Basis.Network.Core
 			}
 			if (BasisCryptoLayer.TryOpen(cipher, _window, data, ref length))
 			{
+				_proven = true;
+				return;
+			}
+			BasisAeadCipher? next = _next;
+			if (next != null && BasisCryptoLayer.TryOpen(next, _window, data, ref length))
+			{
+				_cipher = next;
+				_next = null;
 				_proven = true;
 				return;
 			}

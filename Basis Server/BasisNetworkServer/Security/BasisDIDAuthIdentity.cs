@@ -72,12 +72,16 @@ namespace BasisDidLink
         {
             public ReadyMessage ReadyMessage;
             public Challenge Challenge;
-            // What the client has to sign: the nonce bound to this server, this connection's keys and its connect payload.
-            public byte[] Transcript;
             public Did Did;
             public NetPeer Peer;
             public byte[] ClientKey;
             public byte[] PayloadHash;
+            // Set with the challenge. The client signs BasisDidLoginTranscript over these, its own keys,
+            // its connect payload and its link share; the private key opens that share.
+            public byte[] ServerEphemeralPublic;
+            public string ServerId;
+            public byte[] ServerLinkPrivate;
+            public byte[] ServerLinkShare;
 
             public bool Equals(OnAuth other) => object.Equals(Peer, other.Peer);
             public override bool Equals(object obj) => obj is OnAuth other && Equals(other);
@@ -188,18 +192,26 @@ namespace BasisDidLink
                 }
                 Challenge Challenge = MakeChallenge(Entry.Did);
                 string ServerUUID = Configuration.ServerUUID ?? string.Empty;
+                // The X25519 key above only protects the login response. The client encapsulates to
+                // this hybrid share in that response, and the link moves to the post-quantum key.
+                BasisCryptoHandshake.GenerateHybridInitiator(out byte[] ServerLinkPrivate, out byte[] ServerLinkShare);
                 OnAuth Issued = Entry;
                 Issued.Challenge = Challenge;
-                Issued.Transcript = BasisDidLoginTranscript.Build(Entry.Did.V, ServerUUID, Challenge.Nonce.V, Entry.ClientKey, ServerEphemeralPublic, Entry.PayloadHash);
+                Issued.ServerEphemeralPublic = ServerEphemeralPublic;
+                Issued.ServerId = ServerUUID;
+                Issued.ServerLinkPrivate = ServerLinkPrivate;
+                Issued.ServerLinkShare = ServerLinkShare;
                 if (!AuthIdentity.TryUpdate(newPeer.Id, Issued, Entry))
                 {
                     return;
                 }
                 NetDataWriter Writer = NetworkServer.RentWriter();
                 BytesMessage NetworkMessage = new BytesMessage();
+                Writer.Put(BasisDidLoginTranscript.ChallengeMessage);
                 NetworkMessage.Serialize(Writer, Challenge.Nonce.V);
                 NetworkMessage.Serialize(Writer, ServerEphemeralPublic);
                 NetworkMessage.Serialize(Writer, Encoding.UTF8.GetBytes(ServerUUID));
+                NetworkMessage.Serialize(Writer, ServerLinkShare);
                 if (Configuration.LogConnectionHandshake) BNL.Log("Sending out Writer with size : " + Writer.Length);
                 NetworkServer.TrySend(newPeer, Writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
                 NetworkServer.ReturnWriter(Writer);
@@ -420,6 +432,14 @@ namespace BasisDidLink
                     return;
                 }
 
+                BytesMessage LinkShareBytes = new BytesMessage();
+                if (!LinkShareBytes.Deserialize(reader, out byte[] ClientLinkShare) || ClientLinkShare.Length != BasisCryptoHandshake.HybridResponderShareSize)
+                {
+                    BNL.LogError($"Malformed auth response from peer {newPeer.Id}: bad link key");
+                    BasisServerHandleEvents.RejectWithReason(newPeer, "Malformed auth response: bad link key");
+                    return;
+                }
+
                 Signature Sig = new Signature(SigBytes);
                 string FragmentAsString = UnpackString(FragBytes);
                 if (FragmentAsString == "N/A")
@@ -436,8 +456,19 @@ namespace BasisDidLink
                         return;
                     }
                     Challenge challenge = authIdentity.Challenge;
-                    bool isAuthenticated = await RecvChallengeResponse(response, challenge, authIdentity.Transcript);
+                    if (challenge == null || authIdentity.ServerLinkPrivate == null)
+                    {
+                        BasisServerHandleEvents.RejectWithReason(newPeer, "was unable to authenticate!");
+                        return;
+                    }
+                    byte[] Transcript = BasisDidLoginTranscript.Build(authIdentity.Did.V, authIdentity.ServerId, challenge.Nonce.V, authIdentity.ClientKey, authIdentity.ServerEphemeralPublic, authIdentity.PayloadHash, authIdentity.ServerLinkShare, ClientLinkShare);
+                    bool isAuthenticated = await RecvChallengeResponse(response, challenge, Transcript);
 
+                    if (isAuthenticated && !TryUpgradeLink(newPeer, authIdentity.ServerLinkPrivate, ClientLinkShare, Transcript))
+                    {
+                        RefuseLogin(newPeer, "Transport cannot protect the connection.");
+                        return;
+                    }
                     if (isAuthenticated)
                     {
                         if (!TryAdmit(newPeer.Id, authIdentity.Did, NetworkServer.Configuration.HowManyDuplicateAuthCanExist, newPeer))
@@ -460,6 +491,31 @@ namespace BasisDidLink
                 BasisServerHandleEvents.RejectWithReason(newPeer, "Authentication failed.");
             }
         }
+        /// <summary>
+        /// Opens the client's hybrid share, stages the post-quantum key as the next inbound key and
+        /// tells the client to switch. Until the client's first datagram under the new key arrives
+        /// the X25519 login key still opens; after it, only the new key does.
+        /// </summary>
+        private static bool TryUpgradeLink(NetPeer newPeer, byte[] ServerLinkPrivate, byte[] ClientLinkShare, byte[] Transcript)
+        {
+            if (!BasisCryptoHandshake.DecapsulateServerLink(ServerLinkPrivate, ClientLinkShare, out byte[] Secret))
+            {
+                return false;
+            }
+            byte[] Key = BasisCryptoHandshake.DeriveServerLinkKey(Secret, Transcript);
+            Array.Clear(Secret, 0, Secret.Length);
+            Array.Clear(ServerLinkPrivate, 0, ServerLinkPrivate.Length);
+            if (!newPeer.AcceptNextInbound(Key))
+            {
+                return false;
+            }
+            NetDataWriter Writer = NetworkServer.RentWriter();
+            Writer.Put(BasisDidLoginTranscript.LinkUpgradedMessage);
+            NetworkServer.TrySend(newPeer, Writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+            NetworkServer.ReturnWriter(Writer);
+            return true;
+        }
+
         public Challenge MakeChallenge(Did ChallengingDID)
         {
             return DidAuth.MakeChallenge(ChallengingDID ?? throw new Exception("call RecvDid first"));

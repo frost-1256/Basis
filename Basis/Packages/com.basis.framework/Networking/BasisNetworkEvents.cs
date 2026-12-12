@@ -834,8 +834,16 @@ public static partial class BasisNetworkEvents
         BasisDebug.Log("Validated Size " + Reader.AvailableBytes);
         if (BasisDIDAuthIdentityClient.IdentityMessage(BasisNetworkConnection.NetworkClient, Reader, out NetDataWriter Writer))
         {
-            BasisDebug.Log("Sent Identity To Server!");
-            BasisNetworkConnection.LocalPlayerPeer.Send(Writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+            // An empty writer is the server confirming the post-quantum link key: nothing to answer.
+            if (Writer.Length > 0)
+            {
+                BasisDebug.Log("Sent Identity To Server!");
+                BasisNetworkConnection.LocalPlayerPeer.Send(Writer, BasisNetworkCommons.AuthIdentityChannel, DeliveryMethod.ReliableOrdered);
+            }
+            else
+            {
+                BasisDebug.Log("Connection moved to its post-quantum key.");
+            }
             Reader.Recycle();
         }
         else

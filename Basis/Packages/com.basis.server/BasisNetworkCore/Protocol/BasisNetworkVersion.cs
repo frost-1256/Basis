@@ -35,19 +35,31 @@ namespace Basis.Network.Core
         // 58 clients and answers asks aimed at them as declined, and a 59 client joins a 58 server as 58
         // and does not ask. GlobalGetLockState ends with AvatarShareRequestsLocked (after
         // KeepSharedMediaOnLeave); 58 clients stop reading before it.
-        public static ushort ServerVersion = 59;
+        // 60 (this fork): post-quantum hybrid keys (X25519MLKEM768) everywhere a key protects data.
+        // The challenge starts with a kind byte and adds the server's hybrid share; the response adds
+        // the client's share after the fragment; the transcript tag is basis-did-login-v3 and covers
+        // both shares. After login the server sends LinkUpgradedMessage and the client-to-server link
+        // moves to the post-quantum key. Content key requests and grants carry hybrid shares instead of
+        // X25519 keys, and so do P2P request/accept signals. There is no fallback: a 60 client only
+        // joins 60 servers and a 60 server only accepts 60 clients, so nobody can be talked down to
+        // X25519 alone.
+        public static ushort ServerVersion = 60;
         public static ushort LegacyLoginVersion = 55;
         // Newest protocol whose records still carry unlock passwords. A current client joins a server
         // on it with the current login, asks for this version, and sends passwords the old way.
         public static ushort PasswordRecordsVersion = 57;
         // Oldest client protocol a current server accepts as is.
-        public static ushort OldestClientVersion = 58;
+        public static ushort OldestClientVersion = 60;
         public static ushort ShareAskVersion = 59;
         public static bool AcceptsClient(ushort clientVersion) => clientVersion >= OldestClientVersion && clientVersion <= ServerVersion;
+        // Oldest server protocol a current client will join by speaking that server's older protocol.
+        // Equal to ServerVersion: every older protocol lacks the post-quantum keys, so falling back to
+        // it would hand an attacker who fakes a version reply a downgrade to X25519 alone.
+        public static ushort OldestFallbackVersion = 60;
         public static bool TryGetFallback(ushort serverVersion, out bool legacyLogin, out ushort protocolVersion)
         {
-            legacyLogin = serverVersion == LegacyLoginVersion;
-            protocolVersion = serverVersion >= PasswordRecordsVersion && serverVersion < ServerVersion ? serverVersion : (ushort)0;
+            legacyLogin = serverVersion == LegacyLoginVersion && serverVersion >= OldestFallbackVersion;
+            protocolVersion = serverVersion >= PasswordRecordsVersion && serverVersion >= OldestFallbackVersion && serverVersion < ServerVersion ? serverVersion : (ushort)0;
             return legacyLogin || protocolVersion != 0;
         }
         public static bool SendsUnlockPasswords(bool legacyLogin, ushort protocolVersion) => legacyLogin || (protocolVersion != 0 && protocolVersion <= PasswordRecordsVersion);

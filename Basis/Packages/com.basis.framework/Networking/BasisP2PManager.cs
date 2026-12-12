@@ -129,6 +129,8 @@ namespace Basis.Scripts.Networking
             public int PunchAttempts, Introductions;
             public bool SameNetwork;
             public bool ConnectIssued;
+            // Initiator: the X25519MLKEM768 private key and the initiator share it sent.
+            // Responder: no private key; LocalEphemeralPublic is the responder share it answers with.
             public byte[] LocalEphemeralPrivate;
             public byte[] LocalEphemeralPublic;
             public byte[] SendKey;
@@ -265,7 +267,7 @@ namespace Basis.Scripts.Networking
                 LocalIsInitiator = true,
                 State = P2PSessionState.OutgoingRequested,
             };
-            BasisCryptoHandshake.GenerateKeyPair(out byte[] ephemeralPrivate, out byte[] ephemeralPublic);
+            BasisCryptoHandshake.GenerateHybridInitiator(out byte[] ephemeralPrivate, out byte[] ephemeralPublic);
             session.LocalEphemeralPrivate = ephemeralPrivate;
             session.LocalEphemeralPublic = ephemeralPublic;
             _sessionsByToken[token] = session;
@@ -737,10 +739,7 @@ namespace Basis.Scripts.Networking
                 LocalIsInitiator = false,
                 State = P2PSessionState.IncomingPending,
             };
-            BasisCryptoHandshake.GenerateKeyPair(out byte[] ephemeralPrivate, out byte[] ephemeralPublic);
-            session.LocalEphemeralPrivate = ephemeralPrivate;
-            session.LocalEphemeralPublic = ephemeralPublic;
-            DeriveSessionKeys(session, msg.ephemeralPublicKey);
+            RespondSessionKeys(session, msg.ephemeralPublicKey);
             _sessionsByToken[msg.sessionToken] = session;
             _sessionsByOtherId[msg.otherPlayerId] = session;
             NotifyStateChanged(msg.otherPlayerId, session.State);
@@ -766,7 +765,7 @@ namespace Basis.Scripts.Networking
                 return;
             }
             BasisDebug.Log($"[P2P] Player {s.OtherPlayerId} accepted our request (token {Preview(msg.sessionToken)}); starting NAT punch.");
-            DeriveSessionKeys(s, msg.ephemeralPublicKey);
+            CompleteSessionKeys(s, msg.ephemeralPublicKey);
             StartPunch(s);
         }
 
@@ -1546,19 +1545,44 @@ namespace Basis.Scripts.Networking
             }
         }
 
-        private static void DeriveSessionKeys(Session s, byte[] remotePublicKey)
+        // Responder: encapsulates to the initiator's hybrid share; the responder share it produces
+        // goes back in the Accept. No private key is kept.
+        private static void RespondSessionKeys(Session s, byte[] initiatorShare)
         {
-            if (s.LocalEphemeralPrivate == null || s.LocalEphemeralPublic == null ||
-                remotePublicKey == null || remotePublicKey.Length != BasisCryptoHandshake.PublicKeySize)
+            if (initiatorShare == null || initiatorShare.Length != BasisCryptoHandshake.HybridInitiatorShareSize)
             {
                 BasisDebug.LogError($"[P2P] Missing key material for player {s.OtherPlayerId}; direct link cannot be encrypted.");
                 return;
             }
-            if (BasisCryptoHandshake.DerivePeerKeys(s.LocalEphemeralPrivate, s.LocalEphemeralPublic, remotePublicKey,
+            if (BasisCryptoHandshake.RespondPeerKeys(initiatorShare, out byte[] responderShare, out byte[] sendKey, out byte[] recvKey))
+            {
+                s.LocalEphemeralPrivate = null;
+                s.LocalEphemeralPublic = responderShare;
+                s.SendKey = sendKey;
+                s.RecvKey = recvKey;
+            }
+            else
+            {
+                BasisDebug.LogError($"[P2P] Key derivation failed for player {s.OtherPlayerId}.");
+            }
+        }
+
+        // Initiator: opens the responder's share from the Accept, then forgets the private key.
+        private static void CompleteSessionKeys(Session s, byte[] responderShare)
+        {
+            if (s.LocalEphemeralPrivate == null || s.LocalEphemeralPublic == null ||
+                responderShare == null || responderShare.Length != BasisCryptoHandshake.HybridResponderShareSize)
+            {
+                BasisDebug.LogError($"[P2P] Missing key material for player {s.OtherPlayerId}; direct link cannot be encrypted.");
+                return;
+            }
+            if (BasisCryptoHandshake.CompletePeerKeys(s.LocalEphemeralPrivate, s.LocalEphemeralPublic, responderShare,
                     out byte[] sendKey, out byte[] recvKey))
             {
                 s.SendKey = sendKey;
                 s.RecvKey = recvKey;
+                Array.Clear(s.LocalEphemeralPrivate, 0, s.LocalEphemeralPrivate.Length);
+                s.LocalEphemeralPrivate = null;
             }
             else
             {

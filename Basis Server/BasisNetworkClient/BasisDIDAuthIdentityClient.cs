@@ -58,8 +58,11 @@ namespace BasisNetworkClient
         }
 
         /// <summary>
-        /// Answers the server's login challenge: signs <see cref="BasisDidLoginTranscript"/> with the
-        /// DID key, then seals everything the client sends from here on with the connection key.
+        /// Answers the server's login challenge: encapsulates to the server's post-quantum share, signs
+        /// <see cref="BasisDidLoginTranscript"/> with the DID key, then seals everything the client
+        /// sends with the X25519 connection key until the server confirms the post-quantum key
+        /// (<see cref="BasisDidLoginTranscript.LinkUpgradedMessage"/>), which also arrives here and
+        /// leaves <paramref name="Writer"/> empty: there is nothing to answer.
         /// A relay that passes the signature on can only use it with this client's connection key and
         /// connect payload, so it can neither send as this client nor change how it appears.
         /// </summary>
@@ -76,10 +79,32 @@ namespace BasisNetworkClient
                 return RespondToLegacyChallenge(PrivateKey, Reader, Writer);
             }
 
+            if (!Reader.TryGetByte(out byte Kind))
+            {
+                BNL.LogError("Malformed auth message from server");
+                return false;
+            }
+            if (Kind == BasisDidLoginTranscript.LinkUpgradedMessage)
+            {
+                // Nothing to send back: the server has the post-quantum key, so switch to it.
+                if (!Client.TryUpgradeServerLink())
+                {
+                    BNL.LogError("Unable to move the connection to its post-quantum key");
+                    return false;
+                }
+                return true;
+            }
+            if (Kind != BasisDidLoginTranscript.ChallengeMessage)
+            {
+                BNL.LogError("Unknown auth message from server");
+                return false;
+            }
+
             BytesMessage ChallengeBytes = new BytesMessage();
             if (!ChallengeBytes.Deserialize(Reader, out byte[] Nonce) || Nonce.Length < BasisDidLoginTranscript.MinNonceSize ||
                 !ChallengeBytes.Deserialize(Reader, out byte[] ServerEphemeralPublic) || ServerEphemeralPublic.Length != BasisCryptoHandshake.PublicKeySize ||
-                !ChallengeBytes.Deserialize(Reader, out byte[] ServerIdBytes))
+                !ChallengeBytes.Deserialize(Reader, out byte[] ServerIdBytes) ||
+                !ChallengeBytes.Deserialize(Reader, out byte[] ServerLinkShare) || ServerLinkShare.Length != BasisCryptoHandshake.HybridInitiatorShareSize)
             {
                 BNL.LogError("Malformed auth challenge from server");
                 return false;
@@ -91,18 +116,27 @@ namespace BasisNetworkClient
                 return false;
             }
 
-            Payload payloadToSign = new Payload(BasisDidLoginTranscript.Build(Did, ServerId, Nonce, Client.ConnectionPublicKey, ServerEphemeralPublic, Client.ConnectionPayloadHash));
+            if (!BasisCryptoHandshake.EncapsulateServerLink(ServerLinkShare, out byte[] ClientLinkShare, out byte[] LinkSecret))
+            {
+                BNL.LogError("Malformed post-quantum key from server");
+                return false;
+            }
+            byte[] Transcript = BasisDidLoginTranscript.Build(Did, ServerId, Nonce, Client.ConnectionPublicKey, ServerEphemeralPublic, Client.ConnectionPayloadHash, ServerLinkShare, ClientLinkShare);
+            byte[] LinkKey = BasisCryptoHandshake.DeriveServerLinkKey(LinkSecret, Transcript);
+            Array.Clear(LinkSecret, 0, LinkSecret.Length);
+            Payload payloadToSign = new Payload(Transcript);
             if (Ed25519.Sign(PrivateKey, payloadToSign, out Signature sig) == false || sig == null)
             {
                 BNL.LogError("Unable to sign Key");
                 return false;
             }
-            if (!Client.TrySealToServer(ServerEphemeralPublic))
+            if (!Client.TrySealToServer(ServerEphemeralPublic, LinkKey))
             {
                 BNL.LogError("Unable to set up the connection key");
                 return false;
             }
             WriteResponse(Writer, sig);
+            new BytesMessage().Serialize(Writer, ClientLinkShare);
             return true;
         }
         private static bool RespondToLegacyChallenge(PrivKey PrivateKey, NetPacketReader Reader, NetDataWriter Writer)

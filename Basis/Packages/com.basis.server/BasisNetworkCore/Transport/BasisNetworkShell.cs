@@ -156,6 +156,19 @@ namespace Basis.Network.Core
         {
         }
 
+        /// <summary>
+        /// Replaces the key outbound data is sealed with. Datagrams already queued, and resends,
+        /// go out under the new key. False when nothing is sealed yet or the transport cannot.
+        /// </summary>
+        public bool RekeyOutbound(byte[] key) => false;
+
+        /// <summary>
+        /// Stages <paramref name="key"/> to take over from the inbound key: user data that opens
+        /// with it is accepted, and the first such datagram retires the old key for good.
+        /// False when nothing is sealed yet or the transport cannot.
+        /// </summary>
+        public bool AcceptNextInbound(byte[] key) => false;
+
         // public readonly NetStatistics Statistics;
     }
 

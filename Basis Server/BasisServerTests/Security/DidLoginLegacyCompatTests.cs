@@ -31,7 +31,7 @@ public class DidLoginLegacyCompatTests
     {
         BasisCryptoHandshake.GenerateKeyPair(out _, out byte[] clientPublic);
         BasisCryptoHandshake.GenerateKeyPair(out _, out byte[] serverPublic);
-        return BasisDidLoginTranscript.Build(did, "server", nonce, clientPublic, serverPublic, RandomBytes(BasisDidLoginTranscript.PayloadHashSize));
+        return BasisDidLoginTranscript.Build(did, "server", nonce, clientPublic, serverPublic, RandomBytes(BasisDidLoginTranscript.PayloadHashSize), RandomBytes(BasisCryptoHandshake.HybridInitiatorShareSize), RandomBytes(BasisCryptoHandshake.HybridResponderShareSize));
     }
 
     private static NetPacketReader Challenge(params byte[][] fields)

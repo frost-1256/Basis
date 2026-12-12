@@ -78,6 +78,7 @@ namespace Basis.Network.Server.Generic
         private readonly Random random = new Random();
         private readonly byte[] serverPrivate, serverPublic;
         private readonly Dictionary<string, uint[]> serverSessions = new Dictionary<string, uint[]>();
+        private readonly Dictionary<string, (uint[] Session, byte[] Share)> serverHolderSessions = new Dictionary<string, (uint[] Session, byte[] Share)>();
         private readonly Dictionary<(int Requester, uint RequestId), Ask> live = new Dictionary<(int, uint), Ask>();
         private readonly Queue<Ask> timeline = new Queue<Ask>();
         private readonly Dictionary<(ushort Origin, Id ContentId), Owner> owners = new Dictionary<(ushort, Id), Owner>();
@@ -163,7 +164,7 @@ namespace Basis.Network.Server.Generic
         }
         public void Request(int requesterPeerId, uint requestId, ushort origin, byte[] contentId, byte[] requesterPublic)
         {
-            if (!IsId(contentId) || !IsKey(requesterPublic)) return;
+            if (!IsId(contentId) || !IsRequestKey(requesterPublic)) return;
             lock (sync) Start(requesterPeerId, requestId, origin, new Id(contentId), requesterPublic, null);
         }
         public void Grant(int holderPeerId, int requesterPeerId, uint requestId, byte[] holderPublic, byte[] nonce, byte[] data, int offset, int count)
@@ -177,7 +178,7 @@ namespace Basis.Network.Server.Generic
                 {
                     byte[] sealedData = new byte[count];
                     Buffer.BlockCopy(data, offset, sealedData, 0, count);
-                    byte[] grant = Open(ServerSession(false, holderPublic), requestId, request.CommitBytes, serverPublic, holderPublic, nonce, sealedData);
+                    byte[] grant = Open(ServerRequesterSession(holderPublic), requestId, request.CommitBytes, serverPublic, holderPublic, nonce, sealedData);
                     if (grant == null)
                     {
                         if (contents.TryGetValue(request.Commit, out Content content) && !content.Owners.Contains(holderPeerId))
@@ -448,14 +449,16 @@ namespace Basis.Network.Server.Generic
         }
         private void ServeFromServer(Ask request, Content content)
         {
-            byte[] sealedData = Seal(ServerSession(true, request.Public), request.RequestId, content.CommitBytes, request.Public, serverPublic, content.ServerGrant, out byte[] nonce);
+            uint[] session = ServerHolderSession(request.Public, out byte[] holderShare);
+            byte[] nonce = null;
+            byte[] sealedData = session == null ? null : Seal(session, request.RequestId, content.CommitBytes, request.Public, holderShare, content.ServerGrant, out nonce);
             if (sealedData == null)
             {
                 Fail(request, ReasonUnavailable);
                 return;
             }
             Finish(request);
-            sink.ForwardGrant(request.Requester, ServerOrigin, request.RequestId, content.CommitBytes, serverPublic, nonce, sealedData, 0, sealedData.Length);
+            sink.ForwardGrant(request.Requester, ServerOrigin, request.RequestId, content.CommitBytes, holderShare, nonce, sealedData, 0, sealedData.Length);
         }
         private void Retry(Ask request, int failedHolder)
         {
@@ -549,11 +552,28 @@ namespace Basis.Network.Server.Generic
             if (!peers.TryGetValue(peerId, out PeerState state)) peers[peerId] = state = new PeerState();
             return state;
         }
-        private uint[] ServerSession(bool asHolder, byte[] peerPublic)
+        private uint[] ServerHolderSession(byte[] requesterShare, out byte[] holderShare)
         {
-            string key = string.Concat(asHolder ? "h" : "r", Hex(peerPublic));
+            holderShare = null;
+            if (!IsRequestKey(requesterShare)) return null;
+            string key = "h" + ShareName(requesterShare);
+            if (serverHolderSessions.TryGetValue(key, out (uint[] Session, byte[] Share) cached))
+            {
+                holderShare = cached.Share;
+                return cached.Session;
+            }
+            uint[] session = HolderSessionKey(requesterShare, out holderShare);
+            if (session == null) return null;
+            if (serverHolderSessions.Count >= 16384) serverHolderSessions.Clear();
+            serverHolderSessions[key] = (session, holderShare);
+            return session;
+        }
+        private uint[] ServerRequesterSession(byte[] holderShare)
+        {
+            if (!IsGrantKey(holderShare)) return null;
+            string key = "r" + ShareName(holderShare);
             if (serverSessions.TryGetValue(key, out uint[] session)) return session;
-            session = asHolder ? SessionKey(serverPrivate, peerPublic, peerPublic, serverPublic) : SessionKey(serverPrivate, peerPublic, serverPublic, peerPublic);
+            session = RequesterSessionKey(serverPrivate, serverPublic, holderShare);
             if (session == null) return null;
             if (serverSessions.Count >= 16384) serverSessions.Clear();
             serverSessions[key] = session;
