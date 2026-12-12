@@ -441,6 +441,7 @@ namespace BasisServerHandle
             BasisMediaPersistenceRegistry.RemovePeer(id);
             BasisAvatarHostRelay.RemovePeer(id);
             BasisContentKeyRelay.RemovePeer(id);
+            BasisProvenanceRelay.RemovePeer(id);
             // Drops this peer's egress bucket and any replay still queued for it. Without this a
             // recycled player id would inherit the previous holder's spent budget.
             BasisImageBandwidthGovernor.RemovePeer(id);
