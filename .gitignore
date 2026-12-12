@@ -40,3 +40,8 @@ CLAUDE.md
 
 # Basis Package Manager checkouts and machine-local state
 .basisdev/
+
+# nix
+result
+result-*
+/build/
