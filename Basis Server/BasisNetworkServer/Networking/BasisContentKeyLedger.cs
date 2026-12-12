@@ -12,6 +12,39 @@ namespace Basis.Network.Server.Generic
         bool ForwardRequest(int holderPeerId, int requesterPeerId, uint requestId, byte[] commit, byte[] requesterPublic);
         void ForwardGrant(int requesterPeerId, int holderPeerId, uint requestId, byte[] commit, byte[] holderPublic, byte[] nonce, byte[] data, int offset, int count);
         void Deny(int requesterPeerId, uint requestId, byte reason);
+        /// The player's stable identity (their DID), for share scopes that name players. Null when
+        /// unknown, which no allow list matches.
+        string IdentityOf(int peerId) => null;
+    }
+    public enum BasisContentKeyAuditKind : byte
+    {
+        /// Sealed keys went to the requester. Holder is the peer that sealed them, or ServerOrigin.
+        Granted = 0,
+        /// The owner's share scope left the requester out.
+        Refused = 1,
+        /// The requester was over its key request rate.
+        RateLimited = 2,
+    }
+    /// One key hand-out or refusal. Requester and Holder may be ServerOrigin. Recorded while the
+    /// ledger holds its lock: implementations must only queue the entry.
+    public readonly struct BasisContentKeyAuditEntry
+    {
+        public readonly BasisContentKeyAuditKind Kind;
+        public readonly int Requester, Origin, Holder;
+        public readonly byte[] ContentId, Commit;
+        public BasisContentKeyAuditEntry(BasisContentKeyAuditKind kind, int requester, int origin, int holder, byte[] contentId, byte[] commit)
+        {
+            Kind = kind;
+            Requester = requester;
+            Origin = origin;
+            Holder = holder;
+            ContentId = contentId;
+            Commit = commit;
+        }
+    }
+    public interface IBasisContentKeyAudit
+    {
+        void Record(in BasisContentKeyAuditEntry entry);
     }
     public sealed class BasisContentKeyLedger
     {
@@ -57,10 +90,24 @@ namespace Basis.Network.Server.Generic
             public readonly List<(ushort Origin, Id ContentId)> OwnerKeys = new List<(ushort, Id)>();
             public HashSet<int> Rejected;
         }
+        private sealed class SharePolicy
+        {
+            public static readonly SharePolicy Everyone = new SharePolicy(ScopeEveryone, null);
+            public readonly byte Scope;
+            public readonly HashSet<string> Allowed;
+            public SharePolicy(byte scope, HashSet<string> allowed)
+            {
+                Scope = scope;
+                Allowed = allowed;
+            }
+        }
         private sealed class Owner
         {
             public Id Commit;
             public bool Departed;
+            // The owner's scope when they last owned this, kept after they leave so the holders they
+            // left behind cannot hand the keys to anyone the owner had not allowed.
+            public SharePolicy Policy = SharePolicy.Everyone;
         }
         private sealed class PeerState
         {
@@ -71,6 +118,9 @@ namespace Basis.Network.Server.Generic
             public readonly HashSet<(ushort Origin, Id ContentId)> Awaited = new HashSet<(ushort, Id)>();
             public readonly HashSet<Ask> Asked = new HashSet<Ask>(), Serving = new HashSet<Ask>();
             public readonly (Id Commit, int Holder)[] Recent = new (Id, int)[64];
+            public SharePolicy Policy = SharePolicy.Everyone;
+            public double Tokens = double.NaN;
+            public long Refilled;
         }
         private readonly IBasisContentKeySink sink;
         private readonly Func<long> clock;
@@ -88,6 +138,10 @@ namespace Basis.Network.Server.Generic
         private readonly Dictionary<int, PeerState> peers = new Dictionary<int, PeerState>();
         private readonly List<Content> scratch = new List<Content>();
         private uint serverRequestId;
+        private double ratePerMs = DefaultRequestsPerMinute / 60000.0, rateBurst = DefaultRequestBurst;
+        public const double DefaultRequestsPerMinute = 240, DefaultRequestBurst = 400;
+        /// Receives every key hand-out and refusal; null records nothing.
+        public IBasisContentKeyAudit Audit;
         public BasisContentKeyLedger(IBasisContentKeySink sink, Func<long> clock = null)
         {
             this.sink = sink;
@@ -103,6 +157,49 @@ namespace Basis.Network.Server.Generic
         public int ContentCount { get { lock (sync) return contents.Count; } }
         public int HolderCount(byte[] commit) { lock (sync) return IsId(commit) && contents.TryGetValue(new Id(commit), out Content content) ? content.Holders.Count : 0; }
         public int InflightFor(int peerId) { lock (sync) return peers.TryGetValue(peerId, out PeerState state) ? state.Inflight : 0; }
+        /// Key requests one player may start: a bucket of <paramref name="burst"/> that refills at
+        /// <paramref name="perMinute"/>. Joining a full instance asks for one key per avatar and
+        /// prop, so the burst has to cover that; a bot sweeping every content id it can name does
+        /// not get far. Zero or less for either turns the limit off.
+        public void SetRateLimit(double perMinute, double burst)
+        {
+            lock (sync)
+            {
+                ratePerMs = perMinute > 0 && burst > 0 ? perMinute / 60000.0 : 0;
+                rateBurst = perMinute > 0 && burst > 0 ? burst : 0;
+                foreach (PeerState state in peers.Values) state.Tokens = double.NaN;
+            }
+        }
+        /// Sets who the server may hand the keys of <paramref name="peerId"/>'s content to. Applies
+        /// to what they own now and later, and outlives their connection for what they owned.
+        public void SetScope(int peerId, byte scope, IEnumerable<string> allowed)
+        {
+            if (!IsScope(scope) || peerId < 0 || peerId >= ServerOrigin) return;
+            HashSet<string> set = null;
+            if (scope == ScopeAllowList)
+            {
+                set = new HashSet<string>(StringComparer.Ordinal);
+                if (allowed != null)
+                {
+                    foreach (string entry in allowed)
+                    {
+                        if (set.Count >= MaxScopeEntries) break;
+                        if (!string.IsNullOrEmpty(entry) && entry.Length <= MaxScopeEntryLength) set.Add(entry);
+                    }
+                }
+            }
+            SharePolicy policy = scope == ScopeEveryone ? SharePolicy.Everyone : new SharePolicy(scope, set);
+            lock (sync)
+            {
+                PeerState state = Peer(peerId);
+                state.Policy = policy;
+                foreach ((ushort, Id) key in state.Owns)
+                {
+                    if (owners.TryGetValue(key, out Owner owner) && !owner.Departed) owner.Policy = policy;
+                }
+            }
+        }
+        public byte ScopeOf(int peerId) { lock (sync) return peers.TryGetValue(peerId, out PeerState state) ? state.Policy.Scope : ScopeEveryone; }
         public void Own(int peerId, byte[] contentId, byte[] commit)
         {
             if (!IsId(contentId) || !IsId(commit) || peerId < 0 || peerId >= ServerOrigin) return;
@@ -120,9 +217,10 @@ namespace Basis.Network.Server.Generic
                 else
                 {
                     if (state.Owns.Count >= MaxOwnedPerPeer) return;
-                    owners[key] = new Owner { Commit = commitId };
+                    owners[key] = new Owner { Commit = commitId, Policy = state.Policy };
                     state.Owns.Add(key);
                 }
+                owners[key].Policy = state.Policy;
                 Content content = GetContent(commitId, commit);
                 content.OwnerKeys.Add(key);
                 content.Owners.Add(peerId);
@@ -191,6 +289,7 @@ namespace Basis.Network.Server.Generic
                         return;
                     }
                     Finish(request);
+                    Record(BasisContentKeyAuditKind.Granted, request, holderPeerId);
                     HoldLocked(request.ContentId, grant);
                     done = request.Done;
                     fetched = grant;
@@ -204,6 +303,7 @@ namespace Basis.Network.Server.Generic
                         state.RecentIndex = (state.RecentIndex + 1) % state.Recent.Length;
                     }
                     sink.ForwardGrant(requesterPeerId, holderPeerId, requestId, request.CommitBytes, holderPublic, nonce, data, offset, count);
+                    Record(BasisContentKeyAuditKind.Granted, request, holderPeerId);
                 }
                 PumpFreed(holderPeerId);
             }
@@ -294,6 +394,19 @@ namespace Basis.Network.Server.Generic
             (int, uint) key = (requester, requestId);
             if (live.ContainsKey(key)) return;
             PeerState state = Peer(requester);
+            if (requester != ServerOrigin)
+            {
+                if (!TakeToken(state))
+                {
+                    Refuse(requester, requestId, origin, contentId, ReasonRateLimited);
+                    return;
+                }
+                if (!Permits(origin, contentId, requester))
+                {
+                    Refuse(requester, requestId, origin, contentId, ReasonRefused);
+                    return;
+                }
+            }
             if (state.Pending >= (requester == ServerOrigin ? MaxLiveRequests : MaxPendingPerRequester) || live.Count >= MaxLiveRequests)
             {
                 if (done != null) ThreadPool.QueueUserWorkItem(_ => done(null));
@@ -319,6 +432,56 @@ namespace Basis.Network.Server.Generic
             if (!awaiting.TryGetValue(ownerKey, out List<Ask> list)) awaiting[ownerKey] = list = new List<Ask>();
             list.Add(request);
             Peer(origin).Awaited.Add(ownerKey);
+        }
+        private bool TakeToken(PeerState state)
+        {
+            if (rateBurst <= 0) return true;
+            long now = clock();
+            if (double.IsNaN(state.Tokens))
+            {
+                state.Tokens = rateBurst;
+                state.Refilled = now;
+            }
+            else if (now > state.Refilled)
+            {
+                state.Tokens = Math.Min(rateBurst, state.Tokens + (now - state.Refilled) * ratePerMs);
+                state.Refilled = now;
+            }
+            if (state.Tokens < 1) return false;
+            state.Tokens -= 1;
+            return true;
+        }
+        // The server's own requests and content the server keeps are not scoped: the server hands
+        // those to everyone in the instance by design. Everything a player owns is.
+        private bool Permits(ushort origin, Id contentId, int requester)
+        {
+            if (origin == ServerOrigin || origin == requester) return true;
+            SharePolicy policy = owners.TryGetValue((origin, contentId), out Owner owner) ? owner.Policy : peers.TryGetValue(origin, out PeerState state) ? state.Policy : SharePolicy.Everyone;
+            switch (policy.Scope)
+            {
+                case ScopeEveryone:
+                    return true;
+                case ScopeAllowList:
+                    string identity = sink.IdentityOf(requester);
+                    return identity != null && policy.Allowed != null && policy.Allowed.Contains(identity);
+                default:
+                    return false;
+            }
+        }
+        private void Refuse(int requester, uint requestId, ushort origin, Id contentId, byte reason)
+        {
+            sink.Deny(requester, requestId, reason);
+            IBasisContentKeyAudit audit = Audit;
+            if (audit == null) return;
+            BasisContentKeyAuditKind kind = reason == ReasonRateLimited ? BasisContentKeyAuditKind.RateLimited : BasisContentKeyAuditKind.Refused;
+            byte[] commit = owners.TryGetValue((origin, contentId), out Owner owner) ? owner.Commit.Bytes() : null;
+            audit.Record(new BasisContentKeyAuditEntry(kind, requester, origin, -1, contentId.Bytes(), commit));
+        }
+        private void Record(BasisContentKeyAuditKind kind, Ask request, int holder)
+        {
+            IBasisContentKeyAudit audit = Audit;
+            if (audit == null) return;
+            audit.Record(new BasisContentKeyAuditEntry(kind, request.Requester, request.Origin, holder, request.ContentId.Bytes(), request.CommitBytes));
         }
         private void Resolve((ushort, Id) key, Content content)
         {
@@ -459,6 +622,7 @@ namespace Basis.Network.Server.Generic
             }
             Finish(request);
             sink.ForwardGrant(request.Requester, ServerOrigin, request.RequestId, content.CommitBytes, holderShare, nonce, sealedData, 0, sealedData.Length);
+            Record(BasisContentKeyAuditKind.Granted, request, ServerOrigin);
         }
         private void Retry(Ask request, int failedHolder)
         {

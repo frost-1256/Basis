@@ -32,11 +32,14 @@ namespace Basis.Network.Core
         private readonly ConcurrentDictionary<string, Task<byte[]>> resolving = new ConcurrentDictionary<string, Task<byte[]>>();
         private readonly SemaphoreSlim slots = new SemaphoreSlim(MaxConcurrentRequests, MaxConcurrentRequests);
         private int nextRequestId, disposed;
+        private byte scope = ScopeEveryone;
+        private string[] allowed = Array.Empty<string>();
         private long served, received, rejected;
         public long Served => Interlocked.Read(ref served);
         public long Received => Interlocked.Read(ref received);
         public long Rejected => Interlocked.Read(ref rejected);
         public byte[] PublicKey => publicKey;
+        public const int RateLimitedBackoffMs = 2000;
         public BasisContentKeyPeer(Sender send, Action<Action> offload = null, int attemptTimeoutMs = (int)RequestTimeoutMs)
         {
             this.send = send;
@@ -65,9 +68,45 @@ namespace Basis.Network.Core
             resolving[key] = task;
             return task;
         }
+        public byte Scope => scope;
+        /// Tells the server who it may hand the keys of this player's content to: everyone, the
+        /// players in <paramref name="allowedIds"/> (DIDs), or nobody else. Players who already
+        /// opened it keep their keys; the server refuses everyone else from now on, even after this
+        /// player leaves. Sent again by <see cref="Announce"/> after a reconnect.
+        public void SetScope(byte newScope, System.Collections.Generic.IEnumerable<string> allowedIds = null)
+        {
+            if (!IsScope(newScope)) return;
+            var list = new System.Collections.Generic.List<string>();
+            if (newScope == ScopeAllowList && allowedIds != null)
+            {
+                foreach (string id in allowedIds)
+                {
+                    if (list.Count >= MaxScopeEntries) break;
+                    if (!string.IsNullOrEmpty(id) && id.Length <= MaxScopeEntryLength && !list.Contains(id)) list.Add(id);
+                }
+            }
+            scope = newScope;
+            allowed = list.ToArray();
+            SendScope();
+        }
+        private void SendScope()
+        {
+            if (Volatile.Read(ref disposed) != 0) return;
+            byte current = scope;
+            string[] ids = allowed;
+            send(writer =>
+            {
+                writer.Put(OpScope);
+                writer.Put(current);
+                writer.Put((ushort)ids.Length);
+                foreach (string id in ids) writer.Put(id);
+            });
+        }
         public void Announce()
         {
             if (Volatile.Read(ref disposed) != 0) return;
+            // Scope first, so the server never sees this player's content without it.
+            if (scope != ScopeEveryone) SendScope();
             foreach ((byte[] contentId, byte[] commit) in ownedCommits.Values) SendOwn(contentId, commit);
             foreach (string key in held.Keys)
             {
@@ -179,7 +218,8 @@ namespace Basis.Network.Core
                     Reply reply = completion.Task.Result;
                     if (reply.Sealed == null)
                     {
-                        if (reply.Reason == ReasonUnknown || reply.Reason == ReasonOwnerLeft) return null;
+                        if (reply.Reason == ReasonUnknown || reply.Reason == ReasonOwnerLeft || reply.Reason == ReasonRefused) return null;
+                        if (reply.Reason == ReasonRateLimited) await Task.Delay(RateLimitedBackoffMs).ConfigureAwait(false);
                         continue;
                     }
                     byte[] grant = Open(RequesterSession(reply.HolderPublic), requestId, reply.Commit, publicKey, reply.HolderPublic, reply.Nonce, reply.Sealed);

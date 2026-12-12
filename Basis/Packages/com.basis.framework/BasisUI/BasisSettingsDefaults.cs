@@ -984,6 +984,12 @@ namespace Basis.BasisUI
         public const float FOV_MIN = 50;
         public const float FOV_MAX = 120;
 
+        // Who the server may hand the keys of this player's avatar and content to: everyone in the
+        // instance, only the players in AvatarShareAllowList (DIDs, one per line), or nobody else.
+        // Enforced by the server; see BasisContentKeyClient.ApplyShareScope.
+        public const string AvatarShareEveryone = "everyone", AvatarShareAllowed = "allowed", AvatarShareOnlyMe = "onlyme";
+        public static BasisSettingsBinding<string> AvatarShareScope = new("avatarsharescope", new BasisPlatformDefault<string>(AvatarShareEveryone));
+        public static BasisSettingsBinding<string> AvatarShareAllowList = new("avatarshareallowlist", new BasisPlatformDefault<string>(string.Empty));
         public static BasisSettingsBinding<float> AvatarDownloadSize = new("avatardownloadsize", new BasisPlatformDefault<float> { windows = 256, android = 64, ios = 64, linux = 256, other = 256 });
 
         public static BasisSettingsBinding<float> CacheMaxSizeGB = new("cachemaxsizegb", new BasisPlatformDefault<float> { windows = 128, android = 8, ios = 8, linux = 128, other = 128 });
@@ -2631,6 +2637,8 @@ namespace Basis.BasisUI
 
             // LOD / Download limits
             AvatarDownloadSize.LoadBindingValue();
+            AvatarShareScope.LoadBindingValue();
+            AvatarShareAllowList.LoadBindingValue();
             MaxConcurrentAvatarDownloads.LoadBindingValue();
             MaxConcurrentAvatarDiscLoads.LoadBindingValue();
             MaxConcurrentAvatarAddressables.LoadBindingValue();

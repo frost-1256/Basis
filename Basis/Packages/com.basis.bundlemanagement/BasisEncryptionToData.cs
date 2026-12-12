@@ -150,6 +150,9 @@ public static class BasisEncryptionToData
 
         progressCallback.ReportProgress(UniqueID, 100, "Loading bundle");
         await assetBundleCreateRequest;
+        // Unity copied the bundle into native memory when the load started; drop the managed
+        // plaintext now rather than leaving a complete decrypted bundle for the GC to get to.
+        Array.Clear(decrypted.Data, 0, decrypted.Data.Length);
 
         // req.assetBundle can still be null if CRC fails or bytes aren’t a bundle.
         if (assetBundleCreateRequest.assetBundle == null)

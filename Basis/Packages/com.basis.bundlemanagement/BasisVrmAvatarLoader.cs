@@ -18,6 +18,28 @@ public static class BasisVrmAvatarLoader
     public const string CachePlatform = "Generic";
     private const int VisemeAa = 10, VisemeE = 11, VisemeIh = 12, VisemeOh = 13, VisemeOu = 14, MaxCollidersPerRig = 32;
     private static readonly (string Expression, string Shape)[] BakedExpressions = { ("happy", "vrm happy"), ("relaxed", "vrm relaxed smile"), ("surprised", "vrm surprised"), ("sad", "vrm sad") };
+    private static byte[] cacheSecret;
+    // Cached VRMs are sealed with BasisCacheCipher; must be called on the main thread the first
+    // time (persistentDataPath), which every caller here is.
+    private static byte[] CacheSecret() => cacheSecret ??= BasisCacheCipher.LoadOrCreateSecret(Application.persistentDataPath);
+    /// Reads and opens a cached VRM; null when it is missing, from before the cache was
+    /// encrypted, or does not open (another install, renamed, damaged). Such a file is deleted so
+    /// no plain copy stays behind and the avatar is downloaded again.
+    private static async Task<byte[]> ReadSealedCache(string path)
+    {
+        byte[] secret = CacheSecret();
+        string context = Path.GetFileName(path);
+        return await BasisTasks.Run(() =>
+        {
+            byte[] stored = File.ReadAllBytes(path);
+            byte[] plain = BasisCacheCipher.Open(secret, context, stored);
+            if (plain == null)
+            {
+                try { File.Delete(path); } catch (IOException) { } catch (UnauthorizedAccessException) { }
+            }
+            return plain;
+        });
+    }
     private static readonly ConditionalWeakTable<BasisBundleConnector, BasisVrmDocument> documents = new ConditionalWeakTable<BasisBundleConnector, BasisVrmDocument>();
     private sealed class Scene
     {
@@ -133,7 +155,13 @@ public static class BasisVrmAvatarLoader
             string path = found ? meta?.StoredLocal?.DownloadedBeeFileLocation : null;
             if (string.IsNullOrEmpty(path) || !File.Exists(path)) return (null, null);
             if (!await BasisBeeManagement.CacheIsCurrentForRequestedVersionAsync(wrapper, meta, location, true, cancellationToken)) return (null, null);
-            byte[] data = await BasisTasks.Run(() => File.ReadAllBytes(path));
+            byte[] data = await ReadSealedCache(path);
+            if (data == null)
+            {
+                BasisDebug.Log($"Cached VRM for {location} was not sealed for this install; downloading again.", BasisDebug.LogTag.Event);
+                BasisContentVersion.Invalidate(location);
+                return (null, null);
+            }
             if (BasisVrmDocument.LooksLikeGlb(data) && BitConverter.ToUInt32(data, 8) == data.Length && string.Equals(await BasisTasks.Run(() => Hash(data)), meta.UniqueVersion, StringComparison.OrdinalIgnoreCase))
             {
                 BasisDebug.Log($"VRM avatar {location} served from the disk cache.", BasisDebug.LogTag.Event);
@@ -153,10 +181,12 @@ public static class BasisVrmAvatarLoader
         try
         {
             string path = BasisIOManagement.GenerateFilePath(BasisIOManagement.SourceCacheTag(location) + "." + version + ".vrm", BasisBeeConstants.AssetBundlesFolder);
+            byte[] secret = CacheSecret();
+            string context = Path.GetFileName(path);
             await BasisTasks.Run(() =>
             {
                 string temporary = path + ".part";
-                File.WriteAllBytes(temporary, data);
+                File.WriteAllBytes(temporary, BasisCacheCipher.Seal(secret, context, data));
                 if (File.Exists(path)) File.Delete(path);
                 File.Move(temporary, path);
             });
@@ -196,16 +226,32 @@ public static class BasisVrmAvatarLoader
         bool networkSourced = bundle.BasisRemoteBundleEncrypted.IsNetworkSourced;
         string source = location;
         string cached = BasisIOManagement.TryResolveLocalBeePath(location, out _) && !networkSourced ? null : await CachedPath(location);
+        byte[] cachedData = null;
         if (cached != null)
         {
-            source = new Uri(cached).AbsoluteUri;
-            networkSourced = false;
+            try
+            {
+                cachedData = await ReadSealedCache(cached);
+            }
+            catch (Exception exception)
+            {
+                BasisDebug.LogWarning($"VRM cache read for {location} failed ({exception.Message}).", BasisDebug.LogTag.Event);
+            }
         }
-        (byte[] header, long available, string error) = await ReadRange(source, networkSourced, 0, 20, cancellationToken);
+        // The cache is sealed as a whole, so ranges come out of the opened copy.
+        Task<(byte[] Data, long Available, string Error)> ReadPart(string from, bool fromNetwork, long start, int length, CancellationToken token)
+        {
+            if (cachedData == null) return BasisVrmAvatarLoader.ReadRange(from, fromNetwork, start, length, token);
+            if (start < 0 || length < 0 || start + length > cachedData.LongLength) return Task.FromResult(((byte[])null, cachedData.LongLength, "the file is shorter than its glTF header says"));
+            byte[] slice = new byte[length];
+            Buffer.BlockCopy(cachedData, (int)start, slice, 0, length);
+            return Task.FromResult((slice, cachedData.LongLength, (string)null));
+        }
+        (byte[] header, long available, string error) = await ReadPart(source, networkSourced, 0, 20, cancellationToken);
         if (header == null) return error;
         if (!BasisVrmDocument.TryGetJsonChunk(header, available < 0 ? long.MaxValue : available, out int length, out error)) return error;
         if (length > MaxJsonBytes) return $"the VRM's glTF JSON is {length} bytes, over the {MaxJsonBytes} byte limit";
-        (byte[] json, long ignored, string jsonError) = await ReadRange(source, networkSourced, 20, length, cancellationToken);
+        (byte[] json, long ignored, string jsonError) = await ReadPart(source, networkSourced, 20, length, cancellationToken);
         if (json == null) return jsonError;
         (BasisVrmDocument document, string parseError) = await BasisTasks.Run(() =>
         {
@@ -216,7 +262,7 @@ public static class BasisVrmAvatarLoader
         string thumbnail = null;
         if (document.ThumbnailOffset >= 0)
         {
-            (byte[] image, long unused, string imageError) = await ReadRange(source, networkSourced, document.ThumbnailOffset, document.ThumbnailLength, cancellationToken);
+            (byte[] image, long unused, string imageError) = await ReadPart(source, networkSourced, document.ThumbnailOffset, document.ThumbnailLength, cancellationToken);
             if (image != null) thumbnail = Convert.ToBase64String(image);
         }
         string name = !string.IsNullOrWhiteSpace(document.Title) ? document.Title.Trim() : SafeFileName(location);

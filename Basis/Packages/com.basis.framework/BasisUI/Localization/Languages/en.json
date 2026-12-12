@@ -12127,6 +12127,38 @@
       "value": "Texture Details"
     },
     {
+      "key": "settings.storage.avatarProtection.title",
+      "value": "Avatar Protection"
+    },
+    {
+      "key": "settings.storage.avatarShareScope",
+      "value": "Who Can Open My Avatar"
+    },
+    {
+      "key": "settings.storage.avatarShareScope.tooltip",
+      "value": "Decides who the server will hand the keys of your avatar and content to. Players who already opened it keep it; this applies to everyone who asks from now on, even after you leave. Players left out see a fallback avatar. This cannot stop someone who is allowed from ripping it, but the server records who received the keys."
+    },
+    {
+      "key": "settings.storage.avatarShareScope.everyone",
+      "value": "Everyone"
+    },
+    {
+      "key": "settings.storage.avatarShareScope.allowed",
+      "value": "Allowed players only"
+    },
+    {
+      "key": "settings.storage.avatarShareScope.onlyMe",
+      "value": "Only me"
+    },
+    {
+      "key": "menu.individualPlayer.shareMyAvatar",
+      "value": "Can Open My Avatar"
+    },
+    {
+      "key": "menu.individualPlayer.shareMyAvatar.description",
+      "value": "Add this player to the players allowed to open your avatar. Only used while Settings > Downloads > Who Can Open My Avatar is set to Allowed players only."
+    },
+    {
       "key": "settings.storage.downloadLimits.title",
       "value": "Download Limits"
     },

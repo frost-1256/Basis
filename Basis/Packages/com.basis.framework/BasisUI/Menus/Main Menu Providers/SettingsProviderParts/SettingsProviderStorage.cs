@@ -15,6 +15,19 @@ public static class SettingsProviderStorage
 
         RectTransform container = descriptor.ContentParent;
 
+        // Who may open my avatar: enforced by the server when it hands out content keys.
+        PanelSectionToggleHelpers.CreateCollapsibleBoxedSection(container,
+            BasisLocalization.Get("settings.storage.avatarProtection.title"), () =>
+        {
+            PanelDropdown shareScope = PanelDropdown.CreateNewEntry(container);
+            shareScope.Descriptor.SetTitle(BasisLocalization.Get("settings.storage.avatarShareScope"));
+            shareScope.Descriptor.SetTooltip(BasisLocalization.Get("settings.storage.avatarShareScope.tooltip"));
+            shareScope.AssignLocalizedEntries(
+                new List<string> { BasisSettingsDefaults.AvatarShareEveryone, BasisSettingsDefaults.AvatarShareAllowed, BasisSettingsDefaults.AvatarShareOnlyMe },
+                new List<string> { "settings.storage.avatarShareScope.everyone", "settings.storage.avatarShareScope.allowed", "settings.storage.avatarShareScope.onlyMe" });
+            shareScope.AssignBinding(BasisSettingsDefaults.AvatarShareScope);
+        }, false, _ => descriptor.ForceRebuild());
+
         // Download limits
         PanelSectionToggleHelpers.CreateCollapsibleBoxedSection(container,
             BasisLocalization.Get("settings.storage.downloadLimits.title"), () =>

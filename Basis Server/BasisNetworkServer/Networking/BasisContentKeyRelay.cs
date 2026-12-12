@@ -12,6 +12,7 @@ namespace Basis.Network.Server.Generic
         public abstract class WireSink : IBasisContentKeySink
         {
             public abstract bool IsConnected(int peerId);
+            public virtual string IdentityOf(int peerId) => null;
             protected abstract bool Send(int peerId, Action<NetDataWriter> write);
             public bool ForwardRequest(int holderPeerId, int requesterPeerId, uint requestId, byte[] commit, byte[] requesterPublic)
             {
@@ -51,6 +52,7 @@ namespace Basis.Network.Server.Generic
         private sealed class PeerSink : WireSink
         {
             public override bool IsConnected(int peerId) => NetworkServer.AuthenticatedPeers.ContainsKey(peerId);
+            public override string IdentityOf(int peerId) => BasisContentKeyAuditLog.IdentityOf(peerId);
             protected override bool Send(int peerId, Action<NetDataWriter> write) => NetworkServer.AuthenticatedPeers.TryGetValue(peerId, out NetPeer peer) && BasisServerMessageRegistry.SendToPeer(peer, MessageName, write);
         }
         public static readonly BasisContentKeyLedger Ledger = new BasisContentKeyLedger(new PeerSink());
@@ -63,6 +65,16 @@ namespace Basis.Network.Server.Generic
             BasisServerMessageRegistry.PeerSubscribed -= OnSubscribed;
             BasisServerMessageRegistry.PeerSubscribed += OnSubscribed;
             ticker ??= new Timer(_ => Ledger.Tick(), null, 250, 250);
+            ApplyConfiguration();
+        }
+        /// Applies the key request rate limit and the audit log settings; safe to call again live.
+        public static void ApplyConfiguration()
+        {
+            Configuration config = NetworkServer.Configuration;
+            if (config == null) return;
+            Ledger.SetRateLimit(config.ContentKeyRequestsPerMinute, config.ContentKeyRequestBurst);
+            Ledger.Audit = config.ContentKeyAuditLog ? BasisContentKeyAuditLog.Start(config.ContentKeyAuditRetentionDays) : null;
+            if (!config.ContentKeyAuditLog) BasisContentKeyAuditLog.Stop();
         }
         public static void RemovePeer(int peerId) => Ledger.RemovePeer(peerId);
         private static void OnSubscribed(NetPeer peer) => Ledger.Reachable(peer.Id);
@@ -186,6 +198,18 @@ namespace Basis.Network.Server.Generic
                 case OpDeny:
                     if (reader.TryGetUShort(out ushort denied) && reader.TryGetUInt(out uint deniedId) && reader.TryGetByte(out byte reason)) ledger.Denied(peerId, denied, deniedId, reason);
                     break;
+                case OpScope:
+                    {
+                        if (!reader.TryGetByte(out byte scope) || !IsScope(scope) || !reader.TryGetUShort(out ushort entries) || entries > MaxScopeEntries) return;
+                        var allowed = new System.Collections.Generic.List<string>(entries);
+                        for (int i = 0; i < entries; i++)
+                        {
+                            if (!reader.TryGetString(out string entry)) return;
+                            allowed.Add(entry);
+                        }
+                        ledger.SetScope(peerId, scope, allowed);
+                        break;
+                    }
                 case OpBad:
                     if (reader.TryGetUShort(out ushort holder) && TryReadBytes(reader, IdBytes, out byte[] badCommit)) ledger.Bad(peerId, holder, badCommit);
                     break;

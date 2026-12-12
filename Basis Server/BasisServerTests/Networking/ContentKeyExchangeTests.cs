@@ -81,6 +81,8 @@ public sealed class ContentKeyExchangeTests
             return true;
         }
         public override bool IsConnected(int peerId) => peerId >= 0 && peerId < Peers.Length && !gone.ContainsKey(peerId);
+        public override string IdentityOf(int peerId) => peerId >= 0 && peerId < Peers.Length ? Did(peerId) : null;
+        public static string Did(int peerId) => "did:key:player" + peerId;
         protected override bool Send(int peerId, Action<NetDataWriter> write)
         {
             if (!IsConnected(peerId) || Unreachable.ContainsKey(peerId)) return false;
@@ -204,6 +206,153 @@ public sealed class ContentKeyExchangeTests
         net.SendFrom(1, writer => { writer.Put(OpHave); writer.Put(commit, 0, IdBytes); });
         await Task.Delay(100);
         Assert.Equal(18, net.Ledger.HolderCount(commit));
+    }
+
+    private sealed class AuditRecorder : IBasisContentKeyAudit
+    {
+        public readonly ConcurrentQueue<BasisContentKeyAuditEntry> Entries = new();
+        public void Record(in BasisContentKeyAuditEntry entry) => Entries.Enqueue(entry);
+    }
+
+    [Fact]
+    public async Task OwnerOnlyScope_RefusesEveryoneElse_WithoutRetrying()
+    {
+        using SimNet net = new(4);
+        byte[] grant = MakeGrant(3);
+        net.Peers[0].SetScope(ScopeOwnerOnly);
+        await net.Peers[0].Own(AvatarId, () => Task.FromResult(grant));
+        Stopwatch watch = Stopwatch.StartNew();
+        Assert.Null(await net.Peers[1].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        // Refused is final: the client does not walk through its retries.
+        Assert.True(watch.ElapsedMilliseconds < 1000, $"took {watch.ElapsedMilliseconds} ms");
+        Assert.Equal(1, net.Ledger.HolderCount(Commit(grant)));
+    }
+
+    [Fact]
+    public async Task AllowListScope_ServesOnlyListedPlayers_EvenFromOtherHolders_AndAfterTheOwnerLeaves()
+    {
+        using SimNet net = new(5);
+        byte[] grant = MakeGrant(3);
+        net.Peers[0].SetScope(ScopeAllowList, new[] { SimNet.Did(1), SimNet.Did(2) });
+        await net.Peers[0].Own(AvatarId, () => Task.FromResult(grant));
+        Assert.Equal(grant, await net.Peers[1].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Null(await net.Peers[3].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        await Task.Delay(100);
+        net.Leave(0);
+        await Task.Delay(100);
+        // Peer 1 still holds the keys and could serve them, but the owner's list still applies.
+        Assert.Null(await net.Peers[4].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        Assert.Equal(grant, await net.Peers[2].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task NarrowingTheScope_StopsNewHandOuts()
+    {
+        using SimNet net = new(4);
+        byte[] grant = MakeGrant(3);
+        await net.Peers[0].Own(AvatarId, () => Task.FromResult(grant));
+        Assert.Equal(grant, await net.Peers[1].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        net.Peers[0].SetScope(ScopeOwnerOnly);
+        await Task.Delay(100);
+        Assert.Equal(ScopeOwnerOnly, net.Ledger.ScopeOf(0));
+        Assert.Null(await net.Peers[2].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        net.Peers[0].SetScope(ScopeEveryone);
+        await Task.Delay(100);
+        Assert.Equal(grant, await net.Peers[3].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+    }
+
+    [Fact]
+    public async Task ScopeIsResentAfterAReconnect()
+    {
+        using SimNet net = new(2);
+        net.Peers[0].SetScope(ScopeOwnerOnly);
+        await Task.Delay(100);
+        net.Ledger.RemovePeer(0);
+        Assert.Equal(ScopeEveryone, net.Ledger.ScopeOf(0));
+        net.Peers[0].Announce();
+        await Task.Delay(100);
+        Assert.Equal(ScopeOwnerOnly, net.Ledger.ScopeOf(0));
+    }
+
+    [Fact]
+    public async Task KeySweep_IsRateLimited_AndAudited()
+    {
+        using SimNet net = new(3);
+        var audit = new AuditRecorder();
+        net.Ledger.Audit = audit;
+        net.Ledger.SetRateLimit(perMinute: 1, burst: 5);
+        byte[] grant = MakeGrant(3);
+        await net.Peers[0].Own(AvatarId, () => Task.FromResult(grant));
+        Assert.Equal(grant, await net.Peers[1].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        // A bot naming content ids it has never seen burns through its burst and is then refused.
+        Task<byte[]>[] sweep = Enumerable.Range(0, 10).Select(i => net.Peers[1].ResolveAsync(0, ContentId("https://example.invalid/sweep" + i, "v1"))).ToArray();
+        await Task.Delay(500);
+        Assert.Contains(audit.Entries, e => e.Kind == BasisContentKeyAuditKind.RateLimited && e.Requester == 1);
+        // Others are unaffected.
+        Assert.Equal(grant, await net.Peers[2].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        BasisContentKeyAuditEntry[] granted = audit.Entries.Where(e => e.Kind == BasisContentKeyAuditKind.Granted).ToArray();
+        Assert.Contains(granted, e => e.Requester == 1 && e.Origin == 0 && e.ContentId.AsSpan().SequenceEqual(AvatarId) && e.Commit.AsSpan().SequenceEqual(Commit(grant)));
+        Assert.Contains(granted, e => e.Requester == 2 && e.Origin == 0);
+        net.Peers[1].Dispose();
+    }
+
+    [Fact]
+    public async Task Refusals_AreAudited()
+    {
+        using SimNet net = new(3);
+        var audit = new AuditRecorder();
+        net.Ledger.Audit = audit;
+        net.Peers[0].SetScope(ScopeOwnerOnly);
+        await net.Peers[0].Own(AvatarId, () => Task.FromResult(MakeGrant(2)));
+        Assert.Null(await net.Peers[2].ResolveAsync(0, AvatarId).WaitAsync(TimeSpan.FromSeconds(10)));
+        BasisContentKeyAuditEntry refused = Assert.Single(audit.Entries, e => e.Kind == BasisContentKeyAuditKind.Refused);
+        Assert.Equal(2, refused.Requester);
+        Assert.Equal(0, refused.Origin);
+        Assert.Equal(AvatarId, refused.ContentId);
+    }
+
+    [Fact]
+    public void AuditLog_WritesJsonLinesByDay_AndPrunesOldDays()
+    {
+        string directory = Path.Combine(Path.GetTempPath(), "basis-audit-" + Guid.NewGuid().ToString("N"));
+        try
+        {
+            DateTime now = new DateTime(2026, 12, 12, 10, 0, 0, DateTimeKind.Utc);
+            var log = new BasisContentKeyAuditLog(directory, 7, peer => peer == 3 ? "did:key:z\"quoted\"" : null, () => now);
+            Directory.CreateDirectory(directory);
+            string stale = Path.Combine(directory, "2026-11-01.jsonl"), recent = Path.Combine(directory, "2026-12-10.jsonl");
+            File.WriteAllText(stale, "{}\n");
+            File.WriteAllText(recent, "{}\n");
+            log.Record(new BasisContentKeyAuditEntry(BasisContentKeyAuditKind.Granted, 3, 4, ServerOrigin, AvatarId, new byte[IdBytes]));
+            log.Record(new BasisContentKeyAuditEntry(BasisContentKeyAuditKind.RateLimited, 3, ServerOrigin, -1, AvatarId, null));
+            log.Flush();
+            string[] lines = File.ReadAllLines(Path.Combine(directory, "2026-12-12.jsonl"));
+            Assert.Equal(2, lines.Length);
+            using (var first = System.Text.Json.JsonDocument.Parse(lines[0]))
+            {
+                var root = first.RootElement;
+                Assert.Equal("granted", root.GetProperty("event").GetString());
+                Assert.Equal("did:key:z\"quoted\"", root.GetProperty("requester").GetProperty("did").GetString());
+                Assert.Equal(4, root.GetProperty("owner").GetProperty("peer").GetInt32());
+                Assert.False(root.GetProperty("owner").TryGetProperty("did", out _));
+                Assert.Equal("server", root.GetProperty("holder").GetString());
+                Assert.Equal(Hex(AvatarId), root.GetProperty("content").GetString());
+            }
+            using (var second = System.Text.Json.JsonDocument.Parse(lines[1]))
+            {
+                Assert.Equal("rate_limited", second.RootElement.GetProperty("event").GetString());
+                Assert.Equal("server", second.RootElement.GetProperty("owner").GetString());
+                Assert.False(second.RootElement.TryGetProperty("holder", out _));
+                Assert.False(second.RootElement.TryGetProperty("commit", out _));
+            }
+            Assert.False(File.Exists(stale));
+            Assert.True(File.Exists(recent));
+            Assert.Equal(2, log.Written);
+        }
+        finally
+        {
+            if (Directory.Exists(directory)) Directory.Delete(directory, true);
+        }
     }
 
     [Fact]

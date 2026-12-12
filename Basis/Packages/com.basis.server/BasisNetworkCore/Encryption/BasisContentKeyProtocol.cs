@@ -18,8 +18,16 @@ namespace Basis.Network.Core
         public const int MaxGrantBytes = 2 + MaxGrantEntries * GrantEntryBytes, MaxSealedBytes = MaxGrantBytes + TagBytes;
         public const int MaxInflightPerHolder = 8, MaxPendingPerRequester = 256, MaxQueuedPerContent = 8192, MaxLiveRequests = 262144, MaxOwnedPerPeer = 1024, MaxTries = 4;
         public const long RequestTimeoutMs = 30000;
-        public const byte OpOwn = 0, OpHave = 1, OpDrop = 2, OpRequest = 3, OpGrant = 4, OpDeny = 5, OpBad = 6;
-        public const byte ReasonNone = 0, ReasonUnknown = 1, ReasonOwnerLeft = 2, ReasonBusy = 3, ReasonUnavailable = 4;
+        public const byte OpOwn = 0, OpHave = 1, OpDrop = 2, OpRequest = 3, OpGrant = 4, OpDeny = 5, OpBad = 6, OpScope = 7;
+        // ReasonRefused: the owner's share scope does not include the requester; asking again will
+        // not help. ReasonRateLimited: the requester asked for too many keys too quickly.
+        public const byte ReasonNone = 0, ReasonUnknown = 1, ReasonOwnerLeft = 2, ReasonBusy = 3, ReasonUnavailable = 4, ReasonRefused = 5, ReasonRateLimited = 6;
+        // Who an owner lets the server hand the keys of their content to (OpScope). The server checks
+        // it for every request that names the owner as origin, including requests served by other
+        // holders or after the owner left. A player who already holds the keys keeps them.
+        public const byte ScopeEveryone = 0, ScopeAllowList = 1, ScopeOwnerOnly = 2;
+        public const int MaxScopeEntries = 256, MaxScopeEntryLength = 256;
+        public static bool IsScope(byte scope) => scope <= ScopeOwnerOnly;
         private static readonly byte[] sessionInfo = Encoding.ASCII.GetBytes("basis-content-keys-v2-x25519mlkem768");
         private static readonly byte[] idLabel = Encoding.ASCII.GetBytes("basis-content-id-v1\n"), commitLabel = Encoding.ASCII.GetBytes("basis-content-commit-v1\n");
         public static bool IsMarker(string password) => password != null && password.StartsWith(RequestPrefix, StringComparison.Ordinal);

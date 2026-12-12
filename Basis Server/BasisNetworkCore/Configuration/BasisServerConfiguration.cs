@@ -207,6 +207,10 @@ public class Configuration
     public bool ScreenShareLocked = false;
     public int AvatarHostMaxMegabytes = 256;
     public int AvatarHostCacheMegabytes = 1024;
+    public int ContentKeyRequestsPerMinute = 240;
+    public int ContentKeyRequestBurst = 400;
+    public bool ContentKeyAuditLog = true;
+    public int ContentKeyAuditRetentionDays = 30;
 
     /// <summary>
     /// Rate the server replays cached images to ONE arriving player, in megabits per second.

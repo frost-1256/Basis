@@ -6,7 +6,7 @@ namespace BasisNetworkServer.Security
     public static class BasisServerProtectionSettings
     {
         public const string ScreenShare = "Screen share";
-        public const string Logins = "Logins", Relays = "Relays", Rates = "Rate limits", Caps = "Per-player caps", Reports = "Error reports", Logging = "Logging", AvatarHosting = "Local avatar sharing";
+        public const string Logins = "Logins", Relays = "Relays", Rates = "Rate limits", Caps = "Per-player caps", Reports = "Error reports", Logging = "Logging", AvatarHosting = "Local avatar sharing", ContentKeys = "Content keys";
         private static bool registered;
         public static void RegisterAll()
         {
@@ -49,12 +49,16 @@ namespace BasisNetworkServer.Security
             Add(nameof(Configuration.ScreenShareMaxConcurrent), ScreenShare, 0, 1024);
             Add(nameof(Configuration.AvatarHostMaxMegabytes), AvatarHosting, 0, 4096);
             Add(nameof(Configuration.AvatarHostCacheMegabytes), AvatarHosting, 0, 65536);
+            Add(nameof(Configuration.ContentKeyRequestsPerMinute), ContentKeys, 0, 100000);
+            Add(nameof(Configuration.ContentKeyRequestBurst), ContentKeys, 0, 100000);
+            Add(nameof(Configuration.ContentKeyAuditRetentionDays), ContentKeys, 0, 3650);
         }
         public static void ApplyLive(Configuration configuration)
         {
             if (configuration == null) return;
             System.Threading.Interlocked.Exchange(ref BNLThrottle.IntervalMs, System.Math.Max(0, configuration.RepeatedLogIntervalSeconds) * 1000L);
             Basis.Network.Server.Generic.BasisAvatarHostRelay.ApplyConfiguration();
+            Basis.Network.Server.Generic.BasisContentKeyRelay.ApplyConfiguration();
         }
         private static void Add(string field, string group, double min, double max) => BasisProtectionSettings.RegisterField(() => NetworkServer.Configuration, typeof(Configuration), field, group, min, max);
     }

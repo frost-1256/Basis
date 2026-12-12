@@ -1313,6 +1313,16 @@ namespace Basis.BasisUI
                 }
             };
 
+            // Adds this player to the list allowed to open my avatar; only matters while the
+            // share scope in Settings > Downloads is "Allowed players only".
+            PanelToggle shareAvatarToggle = PanelToggle.CreateNewEntry(avatarGroup.ContentParent);
+            shareAvatarToggle.Descriptor.SetTitle(BasisLocalization.Get("menu.individualPlayer.shareMyAvatar"));
+            shareAvatarToggle.Descriptor.SetDescription(string.Empty);
+            shareAvatarToggle.Descriptor.SetTooltip(BasisLocalization.Get("menu.individualPlayer.shareMyAvatar.description"));
+            shareAvatarToggle.SetValueWithoutNotify(BasisContentKeyClient.IsAllowed(remotePlayer.UUID));
+            string shareTarget = remotePlayer.UUID;
+            shareAvatarToggle.OnValueChanged += on => BasisContentKeyClient.SetAllowed(shareTarget, on);
+
             AddPage(avatarTabKey, avatarPage);
 
             // ================= Block =================

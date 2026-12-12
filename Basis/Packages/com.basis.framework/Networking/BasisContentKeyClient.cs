@@ -20,8 +20,56 @@ namespace Basis.Scripts.Networking
             BasisClientMessageRegistry.RegisterClientPlugin(BasisContentKeyProtocol.MessageName, Handle);
             BasisClientMessageRegistry.OnSupplyApplied -= Announce;
             BasisClientMessageRegistry.OnSupplyApplied += Announce;
+            Basis.BasisUI.BasisSettingsDefaults.AvatarShareScope.OnChanged -= OnShareScopeChanged;
+            Basis.BasisUI.BasisSettingsDefaults.AvatarShareScope.OnChanged += OnShareScopeChanged;
+            Basis.BasisUI.BasisSettingsDefaults.AvatarShareAllowList.OnChanged -= OnShareScopeChanged;
+            Basis.BasisUI.BasisSettingsDefaults.AvatarShareAllowList.OnChanged += OnShareScopeChanged;
         }
-        private static void Announce() => Volatile.Read(ref peer)?.Announce();
+        private static void Announce()
+        {
+            BasisContentKeyPeer current = Volatile.Read(ref peer);
+            if (current == null) return;
+            ApplyShareScope(current);
+            current.Announce();
+        }
+        private static void OnShareScopeChanged(string _)
+        {
+            BasisContentKeyPeer current = Volatile.Read(ref peer);
+            if (current != null) ApplyShareScope(current);
+        }
+        /// Sends the share scope from settings. Called before anything is owned (when the peer is
+        /// created) and again on every (re)connect, so the server never sees this player's content
+        /// without it.
+        private static void ApplyShareScope(BasisContentKeyPeer target)
+        {
+            string scope = Basis.BasisUI.BasisSettingsDefaults.AvatarShareScope.RawValue;
+            byte wire = scope == Basis.BasisUI.BasisSettingsDefaults.AvatarShareOnlyMe ? BasisContentKeyProtocol.ScopeOwnerOnly
+                : scope == Basis.BasisUI.BasisSettingsDefaults.AvatarShareAllowed ? BasisContentKeyProtocol.ScopeAllowList
+                : BasisContentKeyProtocol.ScopeEveryone;
+            target.SetScope(wire, AllowedPlayers());
+        }
+        public static string[] AllowedPlayers()
+        {
+            string raw = Basis.BasisUI.BasisSettingsDefaults.AvatarShareAllowList.RawValue ?? string.Empty;
+            return raw.Split(new[] { '\n', '\r' }, StringSplitOptions.RemoveEmptyEntries);
+        }
+        public static bool IsAllowed(string did) => !string.IsNullOrEmpty(did) && Array.IndexOf(AllowedPlayers(), did) >= 0;
+        /// Adds or removes <paramref name="did"/> from the players allowed to open this player's
+        /// avatar when the scope is "allowed"; saved with the other settings.
+        public static void SetAllowed(string did, bool allowed)
+        {
+            if (string.IsNullOrEmpty(did) || did.IndexOf('\n') >= 0 || did.IndexOf('\r') >= 0) return;
+            var list = new System.Collections.Generic.List<string>(AllowedPlayers());
+            bool present = list.Contains(did);
+            if (allowed == present) return;
+            if (allowed)
+            {
+                if (list.Count >= BasisContentKeyProtocol.MaxScopeEntries) return;
+                list.Add(did);
+            }
+            else list.Remove(did);
+            Basis.BasisUI.BasisSettingsDefaults.AvatarShareAllowList.SetValue(string.Join("\n", list));
+        }
         public static void Reset()
         {
             Interlocked.Exchange(ref peer, null)?.Dispose();
@@ -90,7 +138,11 @@ namespace Basis.Scripts.Networking
                 if (current != null) return current;
                 BasisContentKeyPeer created = new BasisContentKeyPeer(write => BasisClientMessageRegistry.Send(BasisContentKeyProtocol.MessageName, write), work => BasisTasks.Run(work));
                 current = Interlocked.CompareExchange(ref peer, created, null);
-                if (current == null) return created;
+                if (current == null)
+                {
+                    ApplyShareScope(created);
+                    return created;
+                }
                 created.Dispose();
                 return current;
             }
